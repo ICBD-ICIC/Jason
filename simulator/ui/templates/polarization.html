@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{{ folder }} · Polarization</title>
+<title>{{ folder }}{% if run_name %} · {{ run_name }}{% endif %} · Polarization</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/visualizer.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/polarization.css') }}">
@@ -14,9 +14,16 @@
   <div class="logo">sim<span>/</span>visualizer</div>
   <div class="hdr-sep"></div>
   <span class="hdr-folder">{{ folder }}</span>
+  {% if run_name %}
+  <div class="hdr-sep"></div>
+  <span style="font-family:var(--mono);font-size:.78rem;color:var(--accent2)">{{ run_name }}</span>
+  {% endif %}
   <div class="hdr-spacer"></div>
+  <div id="run-nav" style="display:flex;align-items:center;gap:8px;">
+    <div id="run-selector-wrap"></div>
+  </div>
   <div class="hdr-count" id="hdr-count"
-       style="font-family:var(--mono);font-size:.75rem;color:var(--sub)"></div>
+       style="margin-left:8px;font-family:var(--mono);font-size:.75rem;color:var(--sub)"></div>
 </header>
 
 {% if error %}
@@ -125,15 +132,11 @@
         <div class="pol-legend">
           <div class="pol-legend-item">
             <div class="pol-legend-dot" style="background:#2de89a"></div>
-            PRO (+1) argument
+            PRO (+1) argument (root included)
           </div>
           <div class="pol-legend-item">
             <div class="pol-legend-dot" style="background:#f5604a"></div>
             CON (−1) argument
-          </div>
-          <div class="pol-legend-item">
-            <div class="pol-legend-dot" style="background:#5b8df6"></div>
-            ROOT claim
           </div>
           <div class="pol-legend-item">
             <div class="pol-legend-dot" style="background:#7a82a0;border:1px dashed #aaa"></div>
@@ -192,8 +195,30 @@
 </div>
 
 <script>
-const MSGS   = {{ messages_json | safe }};
-const FOLDER = {{ folder_json   | safe }};
+const MSGS      = {{ messages_json | safe }};
+const FOLDER    = {{ folder_json   | safe }};
+const RUN_NAME  = {{ (run_name | tojson) if run_name else 'null' }};
+const RUN_NAMES = {{ run_names_json | safe }};
+
+// Build run selector dropdown
+(function () {
+  const wrap = document.getElementById('run-selector-wrap');
+  if (!RUN_NAMES || RUN_NAMES.length < 2) return;
+  const sel = document.createElement('select');
+  sel.style.cssText = `
+    background:var(--card);border:1px solid var(--border);border-radius:5px;
+    color:var(--text);padding:4px 8px;font-family:var(--mono);font-size:.75rem;
+    cursor:pointer;outline:none;width:auto;`;
+  RUN_NAMES.forEach(r => {
+    const opt = document.createElement('option');
+    opt.value = `/${FOLDER}/polarization/${encodeURIComponent(r)}`;
+    opt.textContent = r;
+    opt.selected = r === RUN_NAME;
+    sel.appendChild(opt);
+  });
+  sel.addEventListener('change', () => { if (sel.value) window.location.href = sel.value; });
+  wrap.appendChild(sel);
+})();
 </script>
 <script src="{{ url_for('static', filename='js/utils.js') }}"></script>
 <script src="{{ url_for('static', filename='js/timeline.js') }}"></script>

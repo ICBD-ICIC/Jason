@@ -19,7 +19,7 @@ public class choose_votes extends DefaultInternalAction {
 
     @Override
     public Object execute(TransitionSystem ts, Unifier un, Term[] args) throws Exception {
-        if (args.length != 2) throw new IllegalArgumentException("build_comment_vars expects 2 args");
+        if (args.length != 2) throw new IllegalArgumentException("choose_votes expects 2 args");
 
         ListTerm voteStats = (ListTerm) args[0];
 

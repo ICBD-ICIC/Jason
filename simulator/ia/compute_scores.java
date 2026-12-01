@@ -10,28 +10,36 @@ import java.util.*;
  *
  * MsgData: list of msg(Id, Original, Votes, RelAbs) terms.
  *          Collected in ASL via .findall after !wait_for_percepts guarantees
- *          all percepts are present — so every Id in the feed is represented.
+ *          all percepts are present.
  *
- * Pure computation — no belief base access.
+ * Pure computation, no belief base access.
  *
- * Two-pass approach:
- *   Pass 1 — compute all depths, identify leaves, collect maxDepth
- *   Pass 2 — compute scores using normalised depths
+ * Definitions (see thesis chapter "Abordajes para la medicion de la polarizacion"):
  *
- * score_i        = impact_i * depth_i_norm * relation_abs_i   (signed: pro > 0, con < 0)
- * impact_i       = (sum_{k=0..4} k * n_k) / (sum_{k=0..4} n_k) / 4
- * depth_i_norm   = depth_i / max_depth_in_feed                (root = depth 0)
- * relation_abs_i = -1 or 1
+ *   impact_a       = (sum_k k * v_k / sum_k v_k) / 4                     (eq:ac_impact)
+ *   depth_a        = (dist_to_root + 1) / (maxdepth + 1)                 (eq:ac_depth)
+ *   relation_abs_a = +1 for the root (original <= 0), otherwise the given value (+1 / -1)
+ *   x_a = score_a  = impact_a * depth_a * relation_abs_a                 (eq:ac_score)
  *
- * GlobalPolarization = |mean(score_i)|   (always positive, for threshold comparison)
+ *   A+ = |{x_a > 0}| / n,   A- = |{x_a < 0}| / n,   dA = |A+ - A-|
+ *   gc+ = mean of positive scores, gc- = mean of negative scores
+ *   d   = |gc+ - gc-| / 2
+ *   mu  = (1 - dA) * d                                                   (eq:ac_mu)
+ *   mu_max = 1 - (1/n) * maxdepth / (maxdepth + 1)                       (eq:mu_max_continuo)
+ *   mu_norm = mu / mu_max, clamped to [0,1]                              (eq:ac_mu_normalizado)
  *
  * Outputs:
- *   Scores            : list of score(Id, Score, RelationAbs) — signed scores
- *   GlobalPolarization: absolute value of the mean score
- *   DeepestLeaf       : Id of the deepest leaf (any relation_abs)
- *   VoteStats         : list of slot_stats(Mean, Variance) — one per vote slot 0..4
+ *   Scores            : list of score(Id, Score, RelationAbs), signed scores
+ *   GlobalPolarization: mu (or mu_norm if USE_NORMALIZED), in [0,1]
+ *   DeepestLeaf       : Id of the deepest leaf
+ *   VoteStats         : list of slot_stats(Mean, Variance), one per vote slot 0..4
  */
 public class compute_scores extends DefaultInternalAction {
+
+    /** true: GlobalPolarization = mu / mu_max; false: raw mu. */
+    private static final boolean USE_NORMALIZED = true;
+
+    private static final int SLOTS = 5;
 
     @Override
     public Object execute(TransitionSystem ts, Unifier un, Term[] args) throws Exception {
@@ -40,6 +48,8 @@ public class compute_scores extends DefaultInternalAction {
 
         ListTerm msgData = (ListTerm) args[0];
         int n = msgData.size();
+        if (n == 0)
+            throw new IllegalArgumentException("compute_scores: empty MsgData");
 
         // ---- Parse MsgData ----
 
@@ -61,7 +71,7 @@ public class compute_scores extends DefaultInternalAction {
             relationAbsMap.put(id, rel);
         }
 
-        // ---- Pass 1: compute all depths, find maxDepth and deepest leaf ----
+        // ---- Pass 1: depths, maxDepth, deepest leaf ----
 
         Map<Integer, Integer> depthMap = new HashMap<>(n);
         for (int id : ids)
@@ -86,25 +96,22 @@ public class compute_scores extends DefaultInternalAction {
             }
         }
 
-        // avoid division by zero (only roots case)
-        if (maxDepth == 0) maxDepth = 1;
+        // ---- Pass 2: signed scores with depth = (dist + 1) / (maxDepth + 1) ----
 
-        // ---- Pass 2: compute signed scores using normalised depths ----
-        
         List<Term> scoredTerms = new ArrayList<>(n);
-        double scoreSum = 0;
-        int scoreCount = 0;
+        double sumPos = 0, sumNeg = 0;
+        int cntPos = 0, cntNeg = 0;
 
         for (int id : ids) {
-            double rel = relationAbsMap.get(id);
-            if (rel == 0) continue;
+            boolean isRoot = originalOf.get(id) <= 0;
+            double rel = isRoot ? 1.0 : relationAbsMap.get(id);
 
             double impact = computeImpact(voteMap.get(id));
-            double depthNorm = (double) depthMap.get(id) / maxDepth;
-            double score = impact * depthNorm * rel;
+            double depth  = (depthMap.get(id) + 1.0) / (maxDepth + 1.0);
+            double score  = impact * depth * rel;
 
-            scoreSum += score;
-            scoreCount++;
+            if (score > 0)      { sumPos += score; cntPos++; }
+            else if (score < 0) { sumNeg += score; cntNeg++; }
 
             scoredTerms.add(ASSyntax.createStructure("score", new Term[]{
                 ASSyntax.createNumber(id),
@@ -113,11 +120,27 @@ public class compute_scores extends DefaultInternalAction {
             }));
         }
 
-        double globalPolarization = Math.abs(scoreSum / scoreCount);
+        // ---- Polarization index mu ----
+
+        double aPlus  = (double) cntPos / n;
+        double aMinus = (double) cntNeg / n;
+        double deltaA = Math.abs(aPlus - aMinus);
+
+        double mu = 0;
+        if (cntPos > 0 && cntNeg > 0) {
+            double gcPlus  = sumPos / cntPos;
+            double gcMinus = sumNeg / cntNeg;
+            double d = Math.abs(gcPlus - gcMinus) / 2.0;
+            mu = (1.0 - deltaA) * d;
+        }
+
+        double muMax = 1.0 - (1.0 / n) * ((double) maxDepth / (maxDepth + 1.0));
+        double muNorm = muMax > 0 ? Math.min(1.0, mu / muMax) : 0;
+
+        double globalPolarization = USE_NORMALIZED ? muNorm : mu;
 
         // ---- Per-slot vote stats across all feed messages ----
 
-        final int SLOTS = 5;
         double[] sum = new double[SLOTS];
         double[] sumSq = new double[SLOTS];
 
@@ -141,9 +164,11 @@ public class compute_scores extends DefaultInternalAction {
             }));
         }
 
-        // ---- Unify ----
+        // ---- Log and unify ----
 
         System.out.println("Computed scores: " + scoredTerms);
+        System.out.println("A+=" + aPlus + " A-=" + aMinus + " dA=" + deltaA
+                + " mu=" + mu + " mu_max=" + muMax + " mu_norm=" + muNorm);
         System.out.println("Global polarization: " + globalPolarization);
         System.out.println("Deepest leaf ID: " + deepestLeafId);
         System.out.println("Slot stats: " + statTerms);
@@ -156,16 +181,20 @@ public class compute_scores extends DefaultInternalAction {
 
     // ---- Helpers ----
 
-    private int computeDepth(int id, 
+    /**
+     * Distance to the root. A message whose parent is <= 0, or whose parent is
+     * not present in the feed, is treated as depth 0.
+     */
+    private int computeDepth(int id,
                              Map<Integer, Integer> originalOf,
                              Map<Integer, Integer> memo) {
 
         Integer cached = memo.get(id);
         if (cached != null) return cached;
 
-        int parent = originalOf.get(id);
+        Integer parent = originalOf.get(id);
 
-        if (parent <= 0) {
+        if (parent == null || parent <= 0 || !originalOf.containsKey(parent)) {
             memo.put(id, 0);
             return 0;
         }
@@ -190,7 +219,7 @@ public class compute_scores extends DefaultInternalAction {
     }
 
     private List<Integer> parseVotesList(Term t) {
-        List<Integer> result = new ArrayList<>(5);
+        List<Integer> result = new ArrayList<>(SLOTS);
         ListTerm lt = (ListTerm) t;
 
         for (Term item : lt) {
@@ -201,6 +230,7 @@ public class compute_scores extends DefaultInternalAction {
             }
         }
 
+        while (result.size() < SLOTS) result.add(0);
         return result;
     }
 }

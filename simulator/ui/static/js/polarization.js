@@ -71,32 +71,57 @@ function collectSubtree(rootId, msgs) {
 }
 
 // ── Score helpers ─────────────────────────────────────────────────────────────
+// relation_abs: la raíz vale +1 (Verdadero → Raíz)
 const getRelAbs = m => {
+  const rel = +(m.variables?.public?.relation ?? 0);
+  if (rel === 0) return 1;
   const v = m.variables?.public?.relation_abs;
   return (v !== undefined && v !== null && v !== '') ? +v : null;
 };
+
+// impact crudo en [0,4] (promedio ponderado de votos)
 const getImpact = m => {
   const votes = m.variables?.public?.votes;
   if (!Array.isArray(votes)) return null;
   const total = votes.reduce((s, v) => s + v, 0);
   return total === 0 ? 0 : votes.reduce((s, v, k) => s + k * v, 0) / total;
 };
+// impact normalizado a [0,1] (Ec. ac_impact)
+const getImpactNorm = m => { const i = getImpact(m); return i === null ? null : i / 4; };
 
-// Build argument score (same as continuous_args logic)
+// depth = (distancia a la raíz + 1) / (profundidad máxima + 1)  (Ec. ac_depth)
+const normDepth = (m, depths, maxDepth) =>
+  ((depths[m.message.id] || 0) + 1) / (maxDepth + 1);
+
+// score = impact × depth × relation_abs  (Ec. ac_score)
 function getArgScore(m, depths, maxDepth) {
-  const rel = getRelAbs(m), imp = getImpact(m);
+  const rel = getRelAbs(m), imp = getImpactNorm(m);
   if (rel === null || imp === null) return null;
-  const depthNorm = maxDepth > 0 ? (depths[m.message.id] || 0) / maxDepth : 0;
-  const impNorm = imp / 4;
-  return impNorm * depthNorm * rel;
+  return imp * normDepth(m, depths, maxDepth) * rel;
 }
 
-// Build argument score weighted by depth only
-function getArgScoreByDepth(m, depths, maxDepth) {
-  const rel = getRelAbs(m);
-  if (rel === null) return null;
-  const depthNorm = maxDepth > 0 ? (depths[m.message.id] || 0) / maxDepth : 0;
-  return depthNorm * rel;
+// Cota máxima de μ (Ec. mu_max_continuo)
+const muMaxFor = (n, maxDepth) =>
+  n > 0 ? 1 - (1 / n) * (maxDepth / (maxDepth + 1)) : 1;
+
+// (valor, peso) por argumento según la variante de individuos
+function indValuesFn(metric) {
+  switch (metric) {
+    case 'continuous_ind_relabs':   // Ec. ic_xi_discreto
+      return (m) => { const r = getRelAbs(m); return r !== null ? { val: r, w: 1 } : null; };
+    case 'continuous_ind_score':    // Ec. ic_xi_simple
+      return (m, d, x) => { const s = getArgScore(m, d, x); return s !== null ? { val: s, w: 1 } : null; };
+    case 'continuous_ind_impact':   // Ec. ic_xi_ponderado, w = impact
+      return (m, d, x) => {
+        const s = getArgScore(m, d, x), w = getImpactNorm(m);
+        return (s !== null && w !== null) ? { val: s, w } : null;
+      };
+    case 'continuous_ind_depth':    // Ec. ic_xi_ponderado, w = depth
+      return (m, d, x) => {
+        const s = getArgScore(m, d, x);
+        return s !== null ? { val: s, w: normDepth(m, d, x) } : null;
+      };
+  }
 }
 
 function buildScoreMap(msgs) {
@@ -106,10 +131,11 @@ function buildScoreMap(msgs) {
     for (const m of msgs) { const v = getRelAbs(m); if (v !== null) map[m.message.id] = v; }
     return map;
   }
+  const { roots, kids } = buildTree(msgs);
+  const depths   = calcDepths(roots, kids);
+  const maxDepth = Math.max(0, ...Object.values(depths));
+
   if (metric === 'continuous_args') {
-    const { roots, kids } = buildTree(msgs);
-    const depths   = calcDepths(roots, kids);
-    const maxDepth = Math.max(0, ...Object.values(depths));
     const map = {};
     for (const m of msgs) {
       const s = getArgScore(m, depths, maxDepth);
@@ -117,31 +143,16 @@ function buildScoreMap(msgs) {
     }
     return map;
   }
-  // All continuous_ind variants: per-node value is the author's xi
-  const { roots, kids } = buildTree(msgs);
-  const depths   = calcDepths(roots, kids);
-  const maxDepth = Math.max(0, ...Object.values(depths));
+
+  // variantes de individuos: el valor de cada nodo es el xi de su autor
+  const fn = indValuesFn(metric);
   const byAuthor = {};
   for (const m of msgs) {
-    const a = m.message.author || '(unknown)';
-    if (!byAuthor[a]) byAuthor[a] = [];
-    if (metric === 'continuous_ind_relabs') {
-      const r = getRelAbs(m); if (r !== null) byAuthor[a].push({ val: r, w: 1 });
-    } else if (metric === 'continuous_ind_score') {
-      const s = getArgScore(m, depths, maxDepth); if (s !== null) byAuthor[a].push({ val: s, w: 1 });
-    } else if (metric === 'continuous_ind_impact') {
-      const s = getArgScore(m, depths, maxDepth);
-      const imp = getImpact(m);
-      if (s !== null && imp !== null) byAuthor[a].push({ val: s, w: Math.max(0, imp) });
-    } else if (metric === 'continuous_ind_depth') {
-      const s = getArgScoreByDepth(m, depths, maxDepth);
-      const depthNorm = maxDepth > 0 ? (depths[m.message.id] || 0) / maxDepth : 0;
-      if (s !== null) byAuthor[a].push({ val: s, w: depthNorm });
-    }
+    const e = fn(m, depths, maxDepth); if (!e) continue;
+    (byAuthor[m.message.author || '(unknown)'] ||= []).push(e);
   }
   const xiMap = {};
   for (const [a, items] of Object.entries(byAuthor)) {
-    if (!items.length) continue;
     const wSum = items.reduce((s, x) => s + x.w, 0);
     xiMap[a] = wSum > 0 ? items.reduce((s, x) => s + x.val * x.w, 0) / wSum : 0;
   }
@@ -280,9 +291,10 @@ function metricDiscrete(msgs) {
   const Aminus = 1 - Aplus;
   const deltaA = Math.abs(Aplus - Aminus);
   const mu     = (1 - deltaA) * 1;
+  const muMax = 1;
 
   return {
-    mu, d: 1, deltaA, Aplus, Aminus,
+    mu, muMax, muNorm: mu, d: 1, deltaA, Aplus, Aminus,
     highestNodeIds:   new Set(),
     highestXiAuthors: new Set(),
     scoreMap: Object.fromEntries(valid.map(m => [m.message.id, getRelAbs(m)])),
@@ -296,6 +308,8 @@ function metricDiscrete(msgs) {
       { key: 'gc⁺',               val: '1.000',  cls: 'pos' },
       { key: 'gc⁻',               val: '−1.000', cls: 'neg' },
       { key: 'd (pole distance)', val: '1.000' },
+      { key: 'μ_max',  val: '1.000' },
+      { key: 'μ_norm', val: mu.toFixed(4) },
     ],
   };
 }
@@ -303,11 +317,10 @@ function metricDiscrete(msgs) {
 function metricContinuousArgs(msgs, depths, maxDepth) {
   const valid = [];
   for (const m of msgs) {
-    const rel = getRelAbs(m), imp = getImpact(m);
-    if (rel === null || imp === null) continue;
-    const depthNorm = maxDepth > 0 ? (depths[m.message.id] || 0) / maxDepth : 0;
-    const impNorm = imp / 4;
-    valid.push({ m, score: impNorm * depthNorm * rel, rel, imp, impNorm, depthNorm });
+    const rel = getRelAbs(m), impN = getImpactNorm(m);
+    if (rel === null || impN === null) continue;
+    const dn = normDepth(m, depths, maxDepth);
+    valid.push({ m, score: impN * dn * rel, rel, impN, dn });
   }
   if (!valid.length) return null;
 
@@ -321,6 +334,8 @@ function metricContinuousArgs(msgs, depths, maxDepth) {
   const gcMinus = neg.length ? neg.reduce((s, x) => s + x.score, 0) / neg.length : null;
   const d       = (gcPlus !== null && gcMinus !== null) ? Math.abs(gcPlus - gcMinus) / 2 : 0;
   const mu      = (gcPlus !== null && gcMinus !== null) ? (1 - deltaA) * d : 0;
+  const muMax  = muMaxFor(valid.length, maxDepth);
+  const muNorm = muMax > 0 ? mu / muMax : 0;
 
   // All nodes tied for highest |score|
   let maxAbs = -Infinity;
@@ -331,7 +346,7 @@ function metricContinuousArgs(msgs, depths, maxDepth) {
   }
 
   return {
-    mu, d, deltaA, Aplus, Aminus, gcPlus, gcMinus,
+    mu, muMax, muNorm, d, deltaA, Aplus, Aminus, gcPlus, gcMinus,
     highestNodeIds,
     highestXiAuthors: new Set(),
     scoreMap: Object.fromEntries(valid.map(({ m, score }) => [m.message.id, score])),
@@ -349,12 +364,14 @@ function metricContinuousArgs(msgs, depths, maxDepth) {
       { key: 'gc⁺',              val: gcPlus  !== null ? gcPlus.toFixed(3)  : '—', cls: 'pos' },
       { key: 'gc⁻',              val: gcMinus !== null ? gcMinus.toFixed(3) : '—', cls: 'neg' },
       { key: 'd (pole distance)', val: d.toFixed(3) },
+      { key: 'μ_max',            val: muMax.toFixed(4) },
+      { key: 'μ_norm= μ / μ_max',   val: muNorm.toFixed(4) },
     ],
   };
 }
 
 // ── Continuous individuals — shared builder ───────────────────────────────────
-function metricContinuousInd(msgs, depths, maxDepth, valuesFn) {
+function metricContinuousInd(msgs, depths, maxDepth, valuesFn, muMax = null) {
   // Count total args per author across all msgs (not just those contributing to xi)
   const authorArgCount = {};
   for (const m of msgs) {
@@ -382,6 +399,7 @@ function metricContinuousInd(msgs, depths, maxDepth, valuesFn) {
   const base = computeFromXiList(individuals);
   if (!base) return null;
   const { N, Aplus, Aminus, deltaA, gcPlus, gcMinus, d, mu } = base;
+  const muNorm = (muMax !== null && muMax > 0) ? mu / muMax : null;
 
   const xiMap = Object.fromEntries(individuals.map(i => [i.author, i.xi]));
 
@@ -409,7 +427,7 @@ function metricContinuousInd(msgs, depths, maxDepth, valuesFn) {
   }
 
   return {
-    mu, d, deltaA, Aplus, Aminus, gcPlus, gcMinus,
+    mu, muMax, muNorm, d, deltaA, Aplus, Aminus, gcPlus, gcMinus,
     xiMap,
     highestXiAuthors,
     highestNodeIds,
@@ -428,6 +446,8 @@ function metricContinuousInd(msgs, depths, maxDepth, valuesFn) {
       { key: 'gc⁺',               val: gcPlus  !== null ? gcPlus.toFixed(3)  : '—', cls: 'pos' },
       { key: 'gc⁻',               val: gcMinus !== null ? gcMinus.toFixed(3) : '—', cls: 'neg' },
       { key: 'd (pole distance)',  val: d.toFixed(3) },
+            { key: 'μ_max',          val: muMax !== null ? muMax.toFixed(4) : '—' },
+      { key: 'μ_norm = μ / μ_max', val: muNorm !== null ? muNorm.toFixed(4) : '—' },
     ],
   };
 }
@@ -442,7 +462,6 @@ function lerpColor(c1, c2, t) {
 function nodeColor(m, result) {
   const rel    = +(m.variables?.public?.relation ?? 0);
   const relAbs = getRelAbs(m);
-  if (rel === 0) return '#5b8df6';
 
   if (currentMetric === 'continuous_args' && result?.scoreMap) {
     const s = result.scoreMap[m.message.id];
@@ -458,7 +477,6 @@ function nodeColor(m, result) {
 
 function indColor(m, result) {
   const rel = +(m.variables?.public?.relation ?? 0);
-  if (rel === 0) return '#5b8df6';
   if (!result?.xiMap) return nodeColor(m, result);
   const xi = result.xiMap[m.message.author];
   if (xi === undefined) return '#7a82a0';
@@ -547,35 +565,16 @@ function renderAll() {
   const depths   = calcDepths(roots, kids);
   const maxDepth = Math.max(0, ...Object.values(depths));
 
-  let result = null;
-  if      (currentMetric === 'discrete')              result = metricDiscrete(msgs);
-  else if (currentMetric === 'continuous_args')        result = metricContinuousArgs(msgs, depths, maxDepth);
-  else if (currentMetric === 'continuous_ind_relabs')  result = metricContinuousInd(
-    msgs, depths, maxDepth,
-    (m) => { const r = getRelAbs(m); return r !== null ? { val: r, w: 1 } : null; }
-  );
-  else if (currentMetric === 'continuous_ind_score')   result = metricContinuousInd(
-    msgs, depths, maxDepth,
-    (m, dep, maxD) => { const s = getArgScore(m, dep, maxD); return s !== null ? { val: s, w: 1 } : null; }
-  );
-  else if (currentMetric === 'continuous_ind_impact')  result = metricContinuousInd(
-    msgs, depths, maxDepth,
-    (m, dep, maxD) => {
-      const s = getArgScore(m, dep, maxD);
-      const imp = getImpact(m);
-      // Include all args that have a valid score; weight by impact (0 = unvoted args still count)
-      return (s !== null && imp !== null) ? { val: s, w: Math.max(0, imp) } : null;
-    }
-  );
-  else if (currentMetric === 'continuous_ind_depth')   result = metricContinuousInd(
-    msgs, depths, maxDepth,
-    (m, dep, maxD) => {
-      const s = getArgScoreByDepth(m, dep, maxD);
-      const depthNorm = maxD > 0 ? (dep[m.message.id] || 0) / maxD : 0;
-      // Include all args with rel_abs; root nodes get weight 0 but still contribute
-      return s !== null ? { val: s, w: depthNorm } : null;
-    }
-  );
+    let result = null;
+  if      (currentMetric === 'discrete')        result = metricDiscrete(msgs);
+  else if (currentMetric === 'continuous_args') result = metricContinuousArgs(msgs, depths, maxDepth);
+  else if (currentMetric.startsWith('continuous_ind')) {
+    // μ_max: 1 (solo discreto), cota del cap. (promedio simple), n/a (ponderados)
+    const muMax = currentMetric === 'continuous_ind_relabs' ? 1
+                : currentMetric === 'continuous_ind_score'  ? muMaxFor(msgs.length, maxDepth)
+                : null;
+    result = metricContinuousInd(msgs, depths, maxDepth, indValuesFn(currentMetric), muMax);
+  }
   currentResult = result;
 
   const isIndMetric   = currentMetric.startsWith('continuous_ind');
@@ -609,78 +608,47 @@ function renderAll() {
     const fillColor = isIndMetric ? indColor(m, result) : nodeColor(m, result);
     const rel       = +(m.variables?.public?.relation ?? 0);
     const relAbs    = getRelAbs(m);
-    const relLabel  = rel === 0 ? 'ROOT' : relAbs === 1 ? 'PRO' : relAbs === -1 ? 'CON' : '?';
     const imp       = getImpact(m);
-    const depthN    = maxDepth > 0 ? (depths[mid] || 0) / maxDepth : 0;
+    const depthN    = normDepth(m, depths, maxDepth);
     const isHighest = highestNodeIds.has(mid);
     const isChanged = changedNodeIds.has(mid);
     const isHighestXiNode = isIndMetric && highestXiAuthors.has(m.message.author || '(unknown)');
 
-    // ── Metric value line ──────────────────────────────────────────────────────
-    // xMetric: the single accent-colored value that drives this metric for this node
-    // argDetail: secondary dim line for ind metrics (shows what THIS arg contributes)
-    let xLabel = '—', xMetricVal = '—', argDetail = null;
+    // ── Tooltip data ───────────────────────────────────────────────────────────
+    const impN      = getImpactNorm(m);
+    const argScore  = getArgScore(m, depths, maxDepth);
+    const showParts = currentMetric !== 'discrete' && currentMetric !== 'continuous_ind_relabs';
+    const fmt       = v => (v === null || v === undefined) ? '—' : (+v).toFixed(3);
 
+    let xLabel, xMetricVal;
     if (isIndMetric) {
-      // Primary: author's aggregate position
-      xLabel = 'xᵢ (author)';
-      const xi = result?.xiMap?.[m.message.author];
-      xMetricVal = xi !== undefined ? xi.toFixed(3) : '—';
-
-      // Secondary: what this specific arg contributes toward that xᵢ
-      if (relAbs !== null) {
-        const argScore = currentMetric === 'continuous_ind_relabs'
-          ? (relAbs !== null ? relAbs.toFixed(3) : null)
-          : (result?.scoreMap ? null : null); // computed below
-        // Build per-arg detail string depending on sub-metric
-        const depthStr  = `depth ${depths[mid] || 0} (norm ${depthN.toFixed(3)})`;
-        const impStr    = imp !== null ? `impact ${imp.toFixed(2)}` : null;
-        const relAbsStr = `rel_abs ${relAbs > 0 ? '+' : ''}${relAbs}`;
-        if (currentMetric === 'continuous_ind_relabs') {
-          argDetail = relAbsStr;
-        } else if (currentMetric === 'continuous_ind_score') {
-          const s = getArgScore(m, depths, maxDepth);
-          argDetail = `${relAbsStr} · ${depthStr}${impStr ? ' · ' + impStr : ''}` +
-            (s !== null ? ` → xₐ ${s.toFixed(3)}` : '');
-        } else if (currentMetric === 'continuous_ind_impact') {
-          const s = getArgScore(m, depths, maxDepth);
-          argDetail = `${relAbsStr} · ${depthStr}${impStr ? ' · ' + impStr : ''}` +
-            (s !== null ? ` → xₐ ${s.toFixed(3)}` : '');
-        } else if (currentMetric === 'continuous_ind_depth') {
-          argDetail = `${relAbsStr} · ${depthStr}`;
-        }
-      }
+      xLabel     = 'xᵢ (author)';
+      xMetricVal = fmt(result?.xiMap?.[m.message.author]);
     } else if (currentMetric === 'discrete') {
-      xLabel = 'xₐ';
+      xLabel     = 'xₐ';
       xMetricVal = relAbs !== null ? (relAbs > 0 ? '+1' : '−1') : '—';
     } else {
-      // continuous_args
-      xLabel = 'xₐ';
-      const s = result?.scoreMap?.[mid];
-      xMetricVal = s !== undefined ? (+s).toFixed(3) : '—';
+      xLabel     = 'xₐ';
+      xMetricVal = fmt(result?.scoreMap?.[mid]);
     }
-
-    // Which raw inputs to show depends on metric
-    const showImp   = currentMetric !== 'discrete' && currentMetric !== 'continuous_ind_relabs' && currentMetric !== 'continuous_ind_depth';
-    const showDepth = currentMetric !== 'discrete';
 
     const tipData = JSON.stringify({
       id: mid,
       author: m.message.author,
-      rel: relLabel,
+      isRoot: rel === 0,
+      relAbs: relAbs === null ? '—' : (relAbs > 0 ? '+1' : '−1'),
+      showParts,
       depth: depths[mid] || 0,
       depthN: depthN.toFixed(3),
-      imp: imp !== null ? imp.toFixed(3) : '—',
-      impNorm: imp !== null ? (imp / 4).toFixed(3) : '—',
-      showImp,
-      showDepth,
+      imp: imp !== null ? imp.toFixed(2) : '—',
+      impN: fmt(impN),
+      score: fmt(argScore),
       xLabel,
       xMetricVal,
-      argDetail,
       isHighest,
       isChanged,
       isHighestXiAuthor: isHighestXiNode,
-    }).replace(/"/g, '&quot;');
+    }).replace(/"/g, '&quot;');    
 
     const filterAttr = (isHighest && showHighlight) ? 'filter="url(#pol-glow-white)"' : '';
 
@@ -752,6 +720,7 @@ function renderAll() {
 
 // ── Sidebar update ────────────────────────────────────────────────────────────
 function updateSidebar(result) {
+  if (!result) return;
   const scalarVal = document.getElementById('scalar-value');
   scalarVal.textContent = result.mu.toFixed(4);
   scalarVal.style.color = result.mu < 0.25 ? 'var(--pro)' : result.mu < 0.5 ? '#f0a500' : 'var(--con)';
@@ -847,21 +816,25 @@ const tooltip = document.getElementById('pol-tooltip');
 
 function showTip(e, el) {
   let d; try { d = JSON.parse(el.dataset.tip.replace(/&quot;/g, '"')); } catch { return; }
-  // Section 1: node facts
-  let factsHTML = `<div>relation: <b>${esc(d.rel)}</b></div>`;
-  if (d.showDepth) factsHTML += `<div>depth: ${d.depth} <span style="color:var(--muted)">(norm ${esc(d.depthN)})</span></div>`;
-  if (d.showImp)   factsHTML += `<div>impact: ${esc(d.imp)} <span style="color:var(--muted)">(norm ${esc(d.impNorm)})</span></div>`;
 
-  // Section 2: metric value
+  const row = (k, v, sub = '') =>
+    `<div>${k}: <b>${esc(v)}</b>${sub ? ` <span style="color:var(--muted)">${esc(sub)}</span>` : ''}</div>`;
+
+  // Argument attributes
+  let factsHTML = row('relation_abs', d.relAbs, d.isRoot ? 'root' : '');
+  if (d.showParts) {
+    factsHTML += row('depth',  d.depth, `norm ${d.depthN}`);
+    factsHTML += row('impact', d.imp,   `norm ${d.impN}`);
+    factsHTML += row('score',  d.score);
+  }
+
+  // Metric value (xₐ or xᵢ)
   const metricHTML = `<div style="margin-top:5px;padding-top:5px;border-top:1px solid var(--border2)">` +
-    `${esc(d.xLabel)}: <b style="color:var(--accent2)">${esc(d.xMetricVal)}</b>` +
-    (d.argDetail ? `<div style="color:var(--muted);font-size:.65rem;margin-top:2px">${esc(d.argDetail)}</div>` : '') +
-    `</div>`;
+    `${esc(d.xLabel)}: <b style="color:var(--accent2)">${esc(d.xMetricVal)}</b></div>`;
 
-  // Section 3: flags
   const flagsHTML = [
-    d.isHighest       ? `<div style="color:#fff">⭐ highest score</div>` : '',
-    d.isChanged       ? `<div style="color:#f0c040">↕ score changed after deletion</div>` : '',
+    d.isHighest         ? `<div style="color:#fff">⭐ highest score</div>` : '',
+    d.isChanged         ? `<div style="color:#f0c040">↕ score changed after deletion</div>` : '',
     d.isHighestXiAuthor ? `<div style="color:#f0c040">★ highest-xᵢ author</div>` : '',
   ].filter(Boolean).join('');
 
@@ -874,6 +847,7 @@ function showTip(e, el) {
   tooltip.style.display = 'block';
   moveTip(e);
 }
+
 function moveTip(e) {
   const tw = tooltip.offsetWidth || 260;
   const left = (e.clientX + 14 + tw > window.innerWidth)

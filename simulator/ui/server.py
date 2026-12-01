@@ -290,7 +290,7 @@ def generate():
 _mean_cache: dict[str, tuple[str, dict]] = {}
 
 MAX_MEAN_STEPS = 300  # subsample to this many steps for the mean view
-
+MSG_LOG_RE = re.compile(r'^messages(?:_[\w\-.]+)?\.jsonl$')
 
 def _load_run_agents(logs_dir: Path) -> tuple[dict, str | None]:
     """Load agent JSONL files from a single logs directory. Returns (agents_data, error)."""
@@ -299,7 +299,7 @@ def _load_run_agents(logs_dir: Path) -> tuple[dict, str | None]:
     if not logs_dir.exists():
         return agents_data, f"Logs directory not found: {logs_dir}"
     for jsonl_file in sorted(logs_dir.glob("*.jsonl")):
-        if jsonl_file.stem in ("messages", "convai_monitor"):
+        if jsonl_file.stem.startswith("messages"):
             continue
         rows: list[dict] = []
         try:
@@ -313,6 +313,61 @@ def _load_run_agents(logs_dir: Path) -> tuple[dict, str | None]:
         if rows:
             agents_data[jsonl_file.stem] = rows
     return agents_data, error
+
+def _list_message_logs(logs_dir: Path) -> list[Path]:
+    """messages.jsonl y messages_<timestamp>.jsonl, del más viejo al más nuevo."""
+    if not logs_dir.exists():
+        return []
+    files = [f for f in logs_dir.glob("messages*.jsonl") if MSG_LOG_RE.match(f.name)]
+    files.sort(key=lambda f: (f.stat().st_mtime_ns, f.name))
+    return files
+
+
+def _load_messages(path: Path) -> tuple[list, str | None]:
+    messages: list = []
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line:
+                messages.append(json.loads(line))
+    except Exception as exc:
+        return [], f"Failed to parse {path.name}: {exc}"
+    return messages, None
+
+
+def _render_messages_view(folder: str, run_name: str | None, template: str, view: str):
+    safe_folder = _safe_folder_name(folder)
+    logs_dir    = BASE_DIR / safe_folder / "logs"
+    files       = _list_message_logs(logs_dir)
+    by_name     = {f.stem: f for f in files}
+    run_names   = list(by_name.keys())
+
+    messages: list = []
+    error = None
+
+    if run_name is not None and not re.match(r'^[\w\-. ]+$', run_name):
+        return "Invalid run name", 400
+
+    if not files:
+        error = f"No message logs (messages*.jsonl) found in: {logs_dir.relative_to(BASE_DIR)}"
+        run_name = None
+    else:
+        if run_name is None:
+            run_name = run_names[-1]          # most recent by default
+        if run_name not in by_name:
+            error = f"Run '{run_name}' not found."
+        else:
+            messages, error = _load_messages(by_name[run_name])
+
+    return render_template(
+        template,
+        folder         = safe_folder,
+        folder_json    = json.dumps(safe_folder),
+        messages_json  = json.dumps(messages),
+        error          = error,
+        run_name       = run_name,
+        run_names_json = json.dumps(run_names),
+    )
 
 
 def _run_mtime_sig(logs_dir: Path) -> str:
@@ -597,7 +652,7 @@ def visualize_agts(folder: str):
         error = f"Logs directory not found: {logs_dir.relative_to(BASE_DIR)}"
     else:
         for jsonl_file in sorted(logs_dir.glob("*.jsonl")):
-            if jsonl_file.stem == "messages":
+            if jsonl_file.stem.startswith("messages"):
                 continue
             agent_name = jsonl_file.stem
             rows: list[dict] = []
@@ -622,58 +677,15 @@ def visualize_agts(folder: str):
 
 
 @app.route("/<path:folder>/arg_tree")
-def visualize(folder: str):
-    safe_folder = _safe_folder_name(folder)
-    log_path    = BASE_DIR / safe_folder / "logs" / "messages.jsonl"
+@app.route("/<path:folder>/arg_tree/<run_name>")
+def visualize(folder: str, run_name: str | None = None):
+    return _render_messages_view(folder, run_name, "arg_tree.html", "arg_tree")
 
-    messages = []
-    error    = None
-
-    if not log_path.exists():
-        error = f"Log file not found: {log_path.relative_to(BASE_DIR)}"
-    else:
-        try:
-            for line in log_path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line:
-                    messages.append(json.loads(line))
-        except Exception as exc:
-            error = f"Failed to parse log file: {exc}"
-
-    return render_template(
-        "arg_tree.html",
-        folder       = safe_folder,
-        folder_json  = json.dumps(safe_folder),
-        messages_json= json.dumps(messages),
-        error        = error,
-    )
 
 @app.route("/<path:folder>/polarization")
-def visualize_polarization(folder: str):
-    safe_folder = _safe_folder_name(folder)
-    log_path    = BASE_DIR / safe_folder / "logs" / "messages.jsonl"
-
-    messages = []
-    error    = None
-
-    if not log_path.exists():
-        error = f"Log file not found: {log_path.relative_to(BASE_DIR)}"
-    else:
-        try:
-            for line in log_path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line:
-                    messages.append(json.loads(line))
-        except Exception as exc:
-            error = f"Failed to parse log file: {exc}"
-
-    return render_template(
-        "polarization.html",
-        folder        = safe_folder,
-        folder_json   = json.dumps(safe_folder),
-        messages_json = json.dumps(messages),
-        error         = error,
-    )
+@app.route("/<path:folder>/polarization/<run_name>")
+def visualize_polarization(folder: str, run_name: str | None = None):
+    return _render_messages_view(folder, run_name, "polarization.html", "polarization")
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
