@@ -687,6 +687,11 @@ def visualize(folder: str, run_name: str | None = None):
 def visualize_polarization(folder: str, run_name: str | None = None):
     return _render_messages_view(folder, run_name, "polarization.html", "polarization")
 
+@app.route("/<path:folder>/explorer")
+@app.route("/<path:folder>/explorer/<run_name>")
+def visualize_explorer(folder: str, run_name: str | None = None):
+    return _render_messages_view(folder, run_name, "explorer.html", "explorer")
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _build_logging_properties(silent: bool = False) -> str:

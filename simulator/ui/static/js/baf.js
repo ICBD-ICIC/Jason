@@ -58,7 +58,7 @@ function _attackedByMap(ids, allAttacks) {
 
 /** Grounded semantics (O(n²) fixed-point) */
 function computeGrounded(nodes, attacks, supports, rootsIn) {
-  const ids        = Object.keys(nodes);
+  const ids = Object.keys(nodes).map(Number);
   const allAttacks = buildMetaAttacks(attacks, supports);
   const attackedBy = _attackedByMap(ids, allAttacks);
 

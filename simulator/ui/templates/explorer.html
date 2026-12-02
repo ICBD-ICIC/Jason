@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Explorer · {{ folder }}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/visualizer.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/arg_tree.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/polarization.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/explorer.css') }}">
+</head>
+<body>
+
+<div class="hdr">
+  <div class="logo">sim<span>/</span>explorer</div>
+  <div class="hdr-sep"></div>
+  <div class="hdr-folder">{{ folder }}</div>
+  <select id="run-select" class="xp-run-select" title="Run"></select>
+  <div class="hdr-spacer"></div>
+  <div class="hdr-stats" id="hdr-stats"></div>
+</div>
+
+{% if error %}
+<div class="err-wrap"><div class="err-box">
+  <div class="err-icon">⚠</div>
+  <div class="err-title">Could not load messages</div>
+  <div class="err-msg">{{ error }}</div>
+</div></div>
+{% else %}
+
+<!-- Timeline: ids are required by timeline.js -->
+<div class="tl-wrap" id="tl">
+  <div class="tl-hist" id="tl-hist"></div>
+  <div class="tl-slider-wrap" id="tl-slider">
+    <div class="tl-track"></div>
+    <div class="tl-range" id="tl-range"></div>
+    <div class="tl-thumb" id="tl-lo"></div>
+    <div class="tl-thumb" id="tl-hi"></div>
+  </div>
+  <div class="tl-labels">
+    <span id="tl-lbl-lo"></span>
+    <span class="tl-info"><span id="tl-count"></span> / <span id="tl-total"></span> messages</span>
+    <span id="tl-lbl-hi"></span>
+  </div>
+</div>
+
+<div class="xp-toolbar">
+  <div class="xp-seg" role="group" aria-label="View">
+    <button data-view="text"  onclick="setView('text')">☰ Text</button>
+    <button data-view="nodes" onclick="setView('nodes')">⬡ Nodes</button>
+  </div>
+  <div class="xp-group" id="xp-tree-ctrls">
+    <button class="btn-sm" onclick="expandAll()">Expand all</button>
+    <button class="btn-sm" onclick="collapseAll()">Collapse all</button>
+  </div>
+  <div class="xp-undo" id="xp-undo" style="display:none">
+    <span class="xp-undo-label" id="xp-undo-label"></span>
+    <button class="btn-sm" onclick="undo()">↶ Undo</button>
+    <button class="btn-sm" onclick="undoAll()">Restore all</button>
+  </div>
+  <div class="xp-grow"></div>
+  <button class="xp-pbtn baf" id="btn-baf" onclick="togglePanel('baf')">BAF</button>
+  <button class="xp-pbtn pol" id="btn-pol" onclick="togglePanel('pol')">Polarization</button>
+</div>
+
+<div class="xp-body">
+  <main class="xp-main">
+    <div id="tree-root" class="tree-main"></div>
+    <div id="pol-svg-container" style="display:none"></div>
+  </main>
+
+  <aside class="xp-dock" id="xp-dock">
+
+    <section class="xp-sec" id="dock-baf">
+      <div class="baf-head">
+        <h2>Bipolar argumentation</h2>
+        <p>Re-evaluated after every deletion, undo, or timeline change.</p>
+      </div>
+      <div class="baf-config">
+        <div class="baf-row"><span class="baf-label">Scope</span>
+          <select id="baf-scope" onchange="onBafSettings()">
+            <option value="visible">Visible (timeline)</option>
+            <option value="all">All messages</option>
+          </select></div>
+        <div class="baf-row"><span class="baf-label">Semantics</span>
+          <select id="baf-semantics" onchange="onBafSettings()">
+            <option value="grounded">Grounded</option>
+            <option value="preferred">Preferred</option>
+            <option value="stable">Stable</option>
+            <option value="complete">Complete</option>
+          </select></div>
+        <div class="baf-row"><span class="baf-label">Weights</span>
+          <select id="baf-weight" onchange="onBafSettings()">
+            <option value="">Uniform</option>
+            <option value="impact">Impact</option>
+            <option value="votes">Votes</option>
+          </select></div>
+        <div class="baf-row"><span class="baf-label">Pro replies</span>
+          <select id="baf-pro-role" onchange="onBafSettings()">
+            <option value="support">Act as support</option>
+            <option value="ignore">Are ignored</option>
+          </select></div>
+        <label class="baf-checkrow"><input type="checkbox" id="baf-roots-in" checked onchange="onBafSettings()"> Roots start IN (grounded)</label>
+        <label class="baf-checkrow"><input type="checkbox" id="baf-highlight" checked onchange="render()"> Show BAF rings in the views</label>
+        <div class="xp-btnrow">
+          <button class="baf-run-btn" onclick="runBaf()">Run BAF</button>
+          <button class="btn-ghost" onclick="clearBaf()">Clear</button>
+        </div>
+      </div>
+      <div class="baf-results" id="baf-results"></div>
+    </section>
+
+    <section class="xp-sec" id="dock-pol">
+      <div class="pol-sidebar-inner">
+        <div>
+          <div class="pol-section-label">Metric</div>
+          <select class="metric-select" id="metric-select" onchange="onMetricChange()">
+            <option value="discrete">Discrete (arguments)</option>
+            <option value="continuous_args">Continuous (arguments)</option>
+            <option value="continuous_ind_relabs">Individuals · relation_abs</option>
+            <option value="continuous_ind_score">Individuals · score (mean)</option>
+            <option value="continuous_ind_impact">Individuals · score (impact-weighted)</option>
+            <option value="continuous_ind_depth">Individuals · score (depth-weighted)</option>
+          </select>
+        </div>
+        <div class="pol-scalar-box">
+          <div class="pol-scalar-label">μ polarization</div>
+          <div class="pol-scalar-value" id="scalar-value">—</div>
+          <div class="pol-scalar-bar-wrap"><div class="pol-scalar-bar" id="scalar-bar"></div></div>
+          <div class="pol-scalar-sub" id="pol-prev-mu"></div>
+        </div>
+        <div>
+          <div class="pol-section-label">Components</div>
+          <div class="pol-components" id="pol-components"></div>
+        </div>
+        <div>
+          <div class="pol-section-label" id="breakdown-label">Breakdown</div>
+          <div class="pol-breakdown" id="pol-breakdown">
+            <div class="pol-breakdown-head" id="breakdown-head"></div>
+            <div class="pol-breakdown-list" id="breakdown-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </aside>
+</div>
+
+<div class="xp-legend" id="xp-legend"></div>
+
+<div class="pol-tooltip" id="pol-tooltip"></div>
+<div class="pol-node-menu" id="pol-node-menu">
+  <div class="pol-node-menu-title" id="pol-menu-title"></div>
+  <div class="pol-node-menu-sep"></div>
+  <button class="pol-node-menu-item" onclick="menuFocus()">☰ Show in text view</button>
+  <button class="pol-node-menu-item danger" id="pol-menu-del" onclick="menuDelete()">🗑 Delete subtree</button>
+</div>
+
+<script>
+  const MSGS      = {{ messages_json|safe }};
+  const FOLDER    = {{ folder_json|safe }};
+  const RUN_NAME  = {{ run_name|tojson }};
+  const RUN_NAMES = {{ run_names_json|safe }};
+</script>
+<script src="{{ url_for('static', filename='js/utils.js') }}"></script>
+<script src="{{ url_for('static', filename='js/timeline.js') }}"></script>
+<script src="{{ url_for('static', filename='js/baf.js') }}"></script>
+<script src="{{ url_for('static', filename='js/pol_metrics.js') }}"></script>
+<script src="{{ url_for('static', filename='js/explorer.js') }}"></script>
+{% endif %}
+</body>
+</html>
