@@ -2,7 +2,7 @@ import pickle
 import csv
 import os
 
-file_path = 'datasets/333.pkl'
+file_path = 'datasets/kialo-selected/8337.pkl'
 agent_name = 'kialo_replicator'  
 
 class CompatUnpickler(pickle.Unpickler):

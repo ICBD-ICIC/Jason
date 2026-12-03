@@ -148,6 +148,13 @@ def generate():
 
     gen_files: list[str] = []
 
+    def _mas2j_quote(value: str) -> str:
+        value = value.replace("\\", "\\\\")
+        value = value.replace('"', '\\"')
+        value = value.replace("\n", "\\n")
+        value = value.replace("\r", "\\r")
+        return f'"{value}"'
+
     def record(path: Path):
         gen_files.append(str(path.relative_to(BASE_DIR)))
 
@@ -199,7 +206,10 @@ def generate():
         for inst in atype.get("instances", []):
             inst_data      = {k: v for k, v in inst.items() if k != "_count"}
             belief_str     = _build_belief_string(inst_data)
-            beliefs_clause = f' [ beliefs="{belief_str}" ]' if belief_str else ""
+            beliefs_clause = (
+                f" [ beliefs={_mas2j_quote(belief_str)} ]"
+                if belief_str else ""
+            )
 
             for _ in range(_instance_count(inst)):
                 stem_counter[stem] = stem_counter.get(stem, 0) + 1
