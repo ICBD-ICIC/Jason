@@ -29,7 +29,7 @@ const S = {
   changedBaf: new Set(),
   menuId: null,
 };
-const baf = { active: false, stale: false, force: false, labels: {}, nodes: {}, attacks: 0, winner: null, error: null };
+const baf = { active: false, labels: {}, nodes: {}, attacks: 0, winner: null, error: null };
 let ctx = null;            // { msgs, tree, depths, maxDepth, pol }
 
 const timeline = new Timeline(MSGS, render);
@@ -52,26 +52,20 @@ function compute() {
 
 function computeBaf(visible) {
   if (!baf.active) return;
-  const force = baf.force; baf.force = false;
 
   const scope = gid('baf-scope').value;
   const set   = scope === 'visible' ? visible : MSGS.filter(m => !S.deleted.has(m.message.id));
-  const semantics = gid('baf-semantics').value;
-
-  // preferred / stable / complete are exponential: don't re-run them on every timeline drag
-  if (semantics !== 'grounded' && set.length > 12 && !force) { baf.stale = true; return; }
 
   baf.error = null;
-  if (!set.length) { baf.labels = {}; baf.nodes = {}; baf.attacks = 0; baf.winner = null; baf.stale = false; return; }
+  if (!set.length) { baf.labels = {}; baf.nodes = {}; baf.attacks = 0; baf.winner = null; return; }
 
   try {
-    const { nodes, attacks, supports } = buildFramework(set, gid('baf-weight').value, gid('baf-pro-role').value);
-    const status = runSemantics(semantics, nodes, attacks, supports, gid('baf-roots-in').checked);
+    const { nodes, attacks } = buildFramework(set);
+    const status = computeGrounded(nodes, attacks);
     baf.labels  = status;
     baf.nodes   = nodes;
     baf.attacks = attacks.length;
     baf.winner  = computeWinner(nodes, status);
-    baf.stale   = false;
   } catch (e) {
     baf.error = e.message;
   }
@@ -85,7 +79,7 @@ function computeChanges() {
     const p = S.prev.scoreMap?.[id];
     if (p !== undefined && Math.abs(p - v) > 1e-9) S.changedScore.add(+id);
   }
-  if (baf.active && !baf.stale && S.prev.bafLabels) {
+  if (baf.active && S.prev.bafLabels) {
     for (const [id, s] of Object.entries(baf.labels)) {
       const p = S.prev.bafLabels[id];
       if (p !== undefined && p !== s) S.changedBaf.add(+id);
@@ -403,7 +397,7 @@ function deleteSubtree(id) {
   S.prev = {
     scoreMap:  ctx.pol?.scoreMap || {},
     pol:       ctx.pol,
-    bafLabels: (baf.active && !baf.stale) ? { ...baf.labels } : null,
+    bafLabels: (baf.active) ? { ...baf.labels } : null,
   };
   const m = byId[id];
   S.undo.push({ removed: sub, label: `#${id} · ${m?.message.author || '?'}` });
@@ -463,17 +457,16 @@ function setView(v) { S.view = v; render(); }
 function togglePanel(which) {
   const sec = gid('dock-' + which);
   const on  = sec.classList.toggle('on');
-  if (which === 'baf' && on && !baf.active) { baf.active = true; baf.force = true; }
+  if (which === 'baf' && on && !baf.active) { baf.active = true; }
   gid('xp-dock').classList.toggle('open', document.querySelector('.xp-sec.on') !== null);
   render();
 }
 
 // ── BAF ───────────────────────────────────────────────────────────────────────
-function runBaf()   { baf.active = true; baf.force = true; render(); }
-function clearBaf() { baf.active = false; baf.labels = {}; baf.stale = false; baf.error = null; render(); }
+function runBaf()   { baf.active = true; render(); }
+function clearBaf() { baf.active = false; baf.labels = {}; baf.error = null; render(); }
 function onBafSettings() {
-  if (S.prev) S.prev.bafLabels = null;     // old and new settings aren't comparable
-  if (baf.active) baf.force = true;
+  if (S.prev) S.prev.bafLabels = null;
   render();
 }
 
@@ -493,9 +486,8 @@ function renderBafPanel() {
   const winner = w.proScore > w.conScore ? 'pro' : w.conScore > w.proScore ? 'con' : 'tie';
   const winLabel = { pro: '▲ PRO side ahead', con: '▼ CON side ahead', tie: '⚖ Balanced' }[winner];
   const winSub = winner === 'tie'
-    ? 'Neither side has a dominant accepted cluster.'
-    : `Accepted ${winner.toUpperCase()} weight ${Math.max(w.proScore, w.conScore).toFixed(2)} vs ${Math.min(w.proScore, w.conScore).toFixed(2)}.`;
-
+    ? 'Neither side has more accepted arguments.'
+    : `${Math.max(w.proScore, w.conScore)} accepted ${winner.toUpperCase()} arguments vs ${Math.min(w.proScore, w.conScore)}.`;
   const argItem = id => {
     const n = nodes[id], lbl = status[id];
     const snip = n.content ? esc(n.content.slice(0, 80)) + (n.content.length > 80 ? '…' : '') : '(no content)';
@@ -515,14 +507,15 @@ function renderBafPanel() {
         `<li class="baf-arg-item" onclick="focusNode(${id})"><div class="baf-dot ${status[id]}"></div>
          <div class="baf-arg-text">#${id}: ${BAF_LBL[S.prev.bafLabels[id]]} → ${BAF_LBL[status[id]]}</div></li>`).join('') + `</ul>`;
   }
-
-  const stale = baf.stale
-    ? `<div class="xp-note">Showing an older result: ${gid('baf-semantics').value} semantics are exponential on large frameworks.
-       <button class="btn-sm accent" onclick="runBaf()">Recompute</button></div>` : '';
-
-  box.innerHTML = `
-    ${stale}
-    <div class="baf-winner-box ${winner}"><div class="baf-winner-title">${winLabel}</div><div>${winSub}</div></div>
+    box.innerHTML = `
+    <div class="baf-winner-box ${winner}">
+      <div class="baf-winner-title">${winLabel}</div>
+      <div>${winSub}</div>
+      <div class="xp-muted" style="font-size:.68rem;margin-top:4px">
+        Counts IN arguments by their local relation to their parent (PRO supports, CON attacks); the root always counts as PRO.
+        It is only a summary: it does not affect acceptability and is not the polarization measure, which uses relation_abs.
+      </div>
+    </div>
     <div class="baf-stat-row">
       <div class="baf-stat"><div class="baf-stat-n" style="color:var(--baf)">${inA.length}</div><div class="baf-stat-lbl">IN</div></div>
       <div class="baf-stat"><div class="baf-stat-n" style="color:var(--muted)">${outA.length}</div><div class="baf-stat-lbl">OUT</div></div>

@@ -79,31 +79,16 @@
         <h2>Bipolar argumentation</h2>
         <p>Re-evaluated after every deletion, undo, or timeline change.</p>
       </div>
+      <div class="baf-head">
+        <h2>Bipolar argumentation</h2>
+        <p>Grounded semantics with abstract support (supports don't affect acceptability). Re-evaluated after every deletion, undo, or timeline change.</p>
+      </div>
       <div class="baf-config">
         <div class="baf-row"><span class="baf-label">Scope</span>
           <select id="baf-scope" onchange="onBafSettings()">
             <option value="visible">Visible (timeline)</option>
             <option value="all">All messages</option>
           </select></div>
-        <div class="baf-row"><span class="baf-label">Semantics</span>
-          <select id="baf-semantics" onchange="onBafSettings()">
-            <option value="grounded">Grounded</option>
-            <option value="preferred">Preferred</option>
-            <option value="stable">Stable</option>
-            <option value="complete">Complete</option>
-          </select></div>
-        <div class="baf-row"><span class="baf-label">Weights</span>
-          <select id="baf-weight" onchange="onBafSettings()">
-            <option value="">Uniform</option>
-            <option value="impact">Impact</option>
-            <option value="votes">Votes</option>
-          </select></div>
-        <div class="baf-row"><span class="baf-label">Pro replies</span>
-          <select id="baf-pro-role" onchange="onBafSettings()">
-            <option value="support">Act as support</option>
-            <option value="ignore">Are ignored</option>
-          </select></div>
-        <label class="baf-checkrow"><input type="checkbox" id="baf-roots-in" checked onchange="onBafSettings()"> Roots start IN (grounded)</label>
         <label class="baf-checkrow"><input type="checkbox" id="baf-highlight" checked onchange="render()"> Show BAF rings in the views</label>
         <div class="xp-btnrow">
           <button class="baf-run-btn" onclick="runBaf()">Run BAF</button>
