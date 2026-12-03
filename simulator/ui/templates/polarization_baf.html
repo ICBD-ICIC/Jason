@@ -3,19 +3,16 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Explorer · {{ folder }}</title>
+<title>Polarization · BAF · {{ folder }}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/visualizer.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/arg_tree.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/polarization.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/explorer.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/polarization_baf.css') }}">
 </head>
 <body>
 
 <div class="hdr">
-  <div class="logo">sim<span>/</span>explorer</div>
+  <div class="logo">sim<span>/</span>polarization-baf</div>
   <div class="hdr-sep"></div>
   <div class="hdr-folder">{{ folder }}</div>
   <select id="run-select" class="xp-run-select" title="Run"></select>
@@ -31,7 +28,6 @@
 </div></div>
 {% else %}
 
-<!-- Timeline: ids are required by timeline.js -->
 <div class="tl-wrap" id="tl">
   <div class="tl-hist" id="tl-hist"></div>
   <div class="tl-slider-wrap" id="tl-slider">
@@ -150,7 +146,7 @@
 <script src="{{ url_for('static', filename='js/timeline.js') }}"></script>
 <script src="{{ url_for('static', filename='js/baf.js') }}"></script>
 <script src="{{ url_for('static', filename='js/pol_metrics.js') }}"></script>
-<script src="{{ url_for('static', filename='js/explorer.js') }}"></script>
+<script src="{{ url_for('static', filename='js/polarization_baf.js') }}"></script>
 {% endif %}
 </body>
 </html>

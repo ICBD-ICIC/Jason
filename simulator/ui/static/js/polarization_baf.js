@@ -1,13 +1,13 @@
-// explorer.js — arg tree + BAF + polarization in one view
-// Requires: utils.js (esc), timeline.js, baf.js, pol_metrics.js
-// Globals injected by the template: MSGS, FOLDER, RUN_NAME, RUN_NAMES
+// polarization_baf.js — argument tree + BAF + polarization in one view.
+// Requires: utils.js, timeline.js, baf.js, pol_metrics.js
+// Template globals: MSGS, FOLDER, RUN_NAME, RUN_NAMES
 //
-// Visual channels (kept separate so they never collide):
-//   fill / chip dot ...... stance, from the active polarization metric (green + / red −)
-//   ring / outline ....... BAF status (violet: solid IN, dashed+faded OUT, dotted undecided)
-//   white halo / ★ ....... highest |score| (polarization)
-//   gold Δ badge ......... changed since the last deletion (score or BAF status)
-//   stripe / edge style .. reply type (pro = supports parent, con = attacks parent)
+// Visual channels:
+//   fill / chip dot ... stance from the active polarization metric (green + / red −)
+//   ring / outline .... BAF status (solid IN, dashed+faded OUT, dotted undecided)
+//   white halo / ★ .... highest |score|
+//   gold Δ badge ...... changed since the last deletion
+//   stripe / edge ..... reply type (pro supports parent, con attacks parent)
 
 const gid   = id => document.getElementById(id);
 const relOf = m => +(m.variables?.public?.relation ?? 0);
@@ -19,11 +19,11 @@ for (const m of MSGS) byId[m.message.id] = m;
 
 // ── State ─────────────────────────────────────────────────────────────────────
 const S = {
-  view: 'text',            // 'text' | 'nodes'
+  view: 'text',
   metric: 'discrete',
   collapsed: {},
   deleted: new Set(),
-  undo: [],                // [{ removed:Set, label }]
+  undo: [],                // [{ removed: Set, label }]
   prev: null,              // snapshot taken just before the last deletion
   changedScore: new Set(),
   changedBaf: new Set(),
@@ -34,11 +34,9 @@ let ctx = null;            // { msgs, tree, depths, maxDepth, pol }
 
 const timeline = new Timeline(MSGS, render);
 
-function activeMsgs() {
-  return timeline.visibleMsgs().filter(m => !S.deleted.has(m.message.id));
-}
+const activeMsgs = () => timeline.visibleMsgs().filter(m => !S.deleted.has(m.message.id));
 
-// ── Compute pipeline ──────────────────────────────────────────────────────────
+// ── Compute ───────────────────────────────────────────────────────────────────
 function compute() {
   const msgs     = activeMsgs();
   const tree     = buildTree(msgs);
@@ -53,8 +51,9 @@ function compute() {
 function computeBaf(visible) {
   if (!baf.active) return;
 
-  const scope = gid('baf-scope').value;
-  const set   = scope === 'visible' ? visible : MSGS.filter(m => !S.deleted.has(m.message.id));
+  const set = gid('baf-scope').value === 'visible'
+    ? visible
+    : MSGS.filter(m => !S.deleted.has(m.message.id));
 
   baf.error = null;
   if (!set.length) { baf.labels = {}; baf.nodes = {}; baf.attacks = 0; baf.winner = null; return; }
@@ -62,10 +61,7 @@ function computeBaf(visible) {
   try {
     const { nodes, attacks } = buildFramework(set);
     const status = computeGrounded(nodes, attacks);
-    baf.labels  = status;
-    baf.nodes   = nodes;
-    baf.attacks = attacks.length;
-    baf.winner  = computeWinner(nodes, status);
+    Object.assign(baf, { labels: status, nodes, attacks: attacks.length, winner: computeWinner(nodes, status) });
   } catch (e) {
     baf.error = e.message;
   }
@@ -92,8 +88,7 @@ const bafHL = () => baf.active && (gid('baf-highlight')?.checked ?? true);
 const bafOf = id => bafHL() ? baf.labels[id] : undefined;
 
 function nodeMetric(m) {
-  const isInd = S.metric.startsWith('continuous_ind');
-  return isInd
+  return S.metric.startsWith('continuous_ind')
     ? { label: 'xᵢ', val: ctx.pol?.xiMap?.[m.message.author] }
     : { label: 'xₐ', val: ctx.pol?.scoreMap?.[m.message.id] };
 }
@@ -111,13 +106,14 @@ function valueColor(v) {
   return v > 0 ? lerpColor('#3dffd0', '#2de89a', Math.min(1, v))
                : lerpColor('#f5604a', '#cc2200', Math.min(1, -v));
 }
-const fillFor  = m => valueColor(nodeMetric(m).val);
-const isTop    = id => S.metric !== 'discrete' && !!ctx.pol?.highestNodeIds?.has(id);
+const fillFor = m => valueColor(nodeMetric(m).val);
+const isTop   = id => S.metric !== 'discrete' && !!ctx.pol?.highestNodeIds?.has(id);
+
 function changeNotes(id) {
-  const n = [];
-  if (S.changedScore.has(id)) n.push('score changed');
-  if (bafHL() && S.changedBaf.has(id)) n.push('BAF status changed');
-  return n;
+  const notes = [];
+  if (S.changedScore.has(id)) notes.push('score changed');
+  if (bafHL() && S.changedBaf.has(id)) notes.push('BAF status changed');
+  return notes;
 }
 
 // ── Render pipeline ───────────────────────────────────────────────────────────
@@ -134,10 +130,9 @@ function renderMain() {
   const tree = gid('tree-root'), svg = gid('pol-svg-container');
   tree.style.display = S.view === 'text'  ? '' : 'none';
   svg.style.display  = S.view === 'nodes' ? '' : 'none';
-  const target = S.view === 'text' ? tree : svg;
 
   if (!ctx.msgs.length) {
-    target.innerHTML = '<div class="empty">No messages in the selected range.</div>';
+    (S.view === 'text' ? tree : svg).innerHTML = '<div class="empty">No messages in the selected range.</div>';
     return;
   }
   S.view === 'text' ? renderTextView() : renderNodesView();
@@ -267,7 +262,9 @@ function layoutTree(roots, kids) {
   let yOffset = 0;
   for (const rowGroup of rows) {
     let rowMaxDepth = 0;
-    (function maxD(list, d) { for (const m of list) { rowMaxDepth = Math.max(rowMaxDepth, d); maxD(kids[m.message.id] || [], d + 1); } })(rowGroup, 0);
+    (function maxD(list, d) {
+      for (const m of list) { rowMaxDepth = Math.max(rowMaxDepth, d); maxD(kids[m.message.id] || [], d + 1); }
+    })(rowGroup, 0);
     const rowH = (rowMaxDepth + 1) * (NODE_R * 2 + H_GAP);
 
     function place(m, left, depth) {
@@ -391,16 +388,15 @@ function moveTip(e) {
 function hideTip() { tooltip.style.display = 'none'; }
 document.addEventListener('mousemove', e => { if (tooltip.style.display === 'block') moveTip(e); });
 
-// ── Deletion (shared by both views; BAF + polarization recompute in render()) ─
+// ── Deletion ──────────────────────────────────────────────────────────────────
 function deleteSubtree(id) {
   const sub = collectSubtree(id, ctx.msgs);
   S.prev = {
     scoreMap:  ctx.pol?.scoreMap || {},
     pol:       ctx.pol,
-    bafLabels: (baf.active) ? { ...baf.labels } : null,
+    bafLabels: baf.active ? { ...baf.labels } : null,
   };
-  const m = byId[id];
-  S.undo.push({ removed: sub, label: `#${id} · ${m?.message.author || '?'}` });
+  S.undo.push({ removed: sub, label: `#${id} · ${byId[id]?.message.author || '?'}` });
   sub.forEach(x => S.deleted.add(x));
   closeMenu();
   hideTip();
@@ -435,7 +431,7 @@ function menuFocus()  { const id = S.menuId; closeMenu(); if (id !== null) focus
 document.addEventListener('click', closeMenu);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
 
-// ── Navigation between views ──────────────────────────────────────────────────
+// ── View navigation ───────────────────────────────────────────────────────────
 function focusIn(view, id) { S.view = view; focusNode(id); }
 
 function focusNode(id) {
@@ -455,14 +451,13 @@ function setView(v) { S.view = v; render(); }
 
 // ── Docks ─────────────────────────────────────────────────────────────────────
 function togglePanel(which) {
-  const sec = gid('dock-' + which);
-  const on  = sec.classList.toggle('on');
-  if (which === 'baf' && on && !baf.active) { baf.active = true; }
+  const on = gid('dock-' + which).classList.toggle('on');
+  if (which === 'baf' && on) baf.active = true;
   gid('xp-dock').classList.toggle('open', document.querySelector('.xp-sec.on') !== null);
   render();
 }
 
-// ── BAF ───────────────────────────────────────────────────────────────────────
+// ── BAF panel ─────────────────────────────────────────────────────────────────
 function runBaf()   { baf.active = true; render(); }
 function clearBaf() { baf.active = false; baf.labels = {}; baf.error = null; render(); }
 function onBafSettings() {
@@ -472,8 +467,8 @@ function onBafSettings() {
 
 function renderBafPanel() {
   const box = gid('baf-results');
-  if (!baf.active)  { box.innerHTML = '<div class="baf-empty">Press “Run BAF” to evaluate the framework.</div>'; return; }
-  if (baf.error)    { box.innerHTML = `<div class="baf-empty">Computation error: ${esc(baf.error)}</div>`; return; }
+  if (!baf.active) { box.innerHTML = '<div class="baf-empty">Press “Run BAF” to evaluate the framework.</div>'; return; }
+  if (baf.error)   { box.innerHTML = `<div class="baf-empty">Computation error: ${esc(baf.error)}</div>`; return; }
 
   const status = baf.labels, nodes = baf.nodes;
   const ids = Object.keys(status).filter(id => nodes[id] && !S.deleted.has(+id)).map(Number);
@@ -483,11 +478,12 @@ function renderBafPanel() {
   const inA = by('in'), outA = by('out'), undA = by('undecided');
 
   const w = baf.winner || { proScore: 0, conScore: 0 };
-  const winner = w.proScore > w.conScore ? 'pro' : w.conScore > w.proScore ? 'con' : 'tie';
+  const winner   = w.proScore > w.conScore ? 'pro' : w.conScore > w.proScore ? 'con' : 'tie';
   const winLabel = { pro: '▲ PRO side ahead', con: '▼ CON side ahead', tie: '⚖ Balanced' }[winner];
-  const winSub = winner === 'tie'
+  const winSub   = winner === 'tie'
     ? 'Neither side has more accepted arguments.'
     : `${Math.max(w.proScore, w.conScore)} accepted ${winner.toUpperCase()} arguments vs ${Math.min(w.proScore, w.conScore)}.`;
+
   const argItem = id => {
     const n = nodes[id], lbl = status[id];
     const snip = n.content ? esc(n.content.slice(0, 80)) + (n.content.length > 80 ? '…' : '') : '(no content)';
@@ -507,7 +503,8 @@ function renderBafPanel() {
         `<li class="baf-arg-item" onclick="focusNode(${id})"><div class="baf-dot ${status[id]}"></div>
          <div class="baf-arg-text">#${id}: ${BAF_LBL[S.prev.bafLabels[id]]} → ${BAF_LBL[status[id]]}</div></li>`).join('') + `</ul>`;
   }
-    box.innerHTML = `
+
+  box.innerHTML = `
     <div class="baf-winner-box ${winner}">
       <div class="baf-winner-title">${winLabel}</div>
       <div>${winSub}</div>
@@ -578,8 +575,7 @@ function renderPolPanel() {
   gid('breakdown-list').innerHTML = !result.breakdown?.length ? '<div class="pol-no-data">No data.</div>'
     : [...result.breakdown].sort((a, b) => b.value - a.value).map(it => {
         const color = it.value > 0 ? '#2de89a' : it.value < 0 ? '#f5604a' : '#7a82a0';
-        const key = it.id !== null ? it.id : it.author;
-        const pv = prevBd[key];
+        const pv = prevBd[it.id !== null ? it.id : it.author];
         const ch = pv !== undefined && Math.abs(+pv - +it.value) > 1e-9;
         if (ch) anyBd = true;
         const click = it.id !== null ? ` onclick="focusNode(${it.id})" style="cursor:pointer"` : '';
@@ -593,10 +589,10 @@ function renderPolPanel() {
   gid('pol-breakdown').classList.toggle('score-changed', anyBd);
 }
 
-// ── Legend (adapts to what is currently visible) ──────────────────────────────
+// ── Legend ────────────────────────────────────────────────────────────────────
 function renderLegend() {
-  const item = (icon, text) => `<span class="lg-item">${icon}${text}</span>`;
-  const dot  = c => `<span class="lg-dot" style="background:${c}"></span>`;
+  const item  = (icon, text) => `<span class="lg-item">${icon}${text}</span>`;
+  const dot   = c => `<span class="lg-dot" style="background:${c}"></span>`;
   const group = (title, items) => `<div class="lg-group"><span class="lg-title">${title}</span>${items.join('')}</div>`;
   const g = [];
 
@@ -626,7 +622,7 @@ function renderLegend() {
   gid('xp-legend').innerHTML = g.join('');
 }
 
-// ── Header / toolbar state ────────────────────────────────────────────────────
+// ── Header / toolbar ──────────────────────────────────────────────────────────
 function renderChrome() {
   const msgs = ctx.msgs;
   const rs = msgs.filter(m => relOf(m) === 0).length;
@@ -661,7 +657,7 @@ function renderChrome() {
   if (!sel) return;
   if (!RUN_NAMES.length) { sel.style.display = 'none'; return; }
   sel.innerHTML = RUN_NAMES.map(n => `<option ${n === RUN_NAME ? 'selected' : ''}>${esc(n)}</option>`).join('');
-  sel.onchange = () => { location.href = `/${FOLDER}/explorer/${encodeURIComponent(sel.value)}`; };
+  sel.onchange = () => { location.href = `/${FOLDER}/polarization-baf/${encodeURIComponent(sel.value)}`; };
 })();
 
 render();

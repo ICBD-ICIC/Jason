@@ -1,39 +1,26 @@
-// epidemic.js — Agent state epidemiological dashboard
-// Expects globals: AGENTS_DATA, FOLDER, NETWORK_DATA (injected by server template)
+// epidemic.js — single-run epidemic dashboard
+// Template globals: AGENTS_DATA, FOLDER, NETWORK_DATA
 
-// ── Constants ─────────────────────────────────────────────────────────────────
 const STATES      = ['neutral', 'vaccinated', 'infected'];
 const STATE_COLOR = { neutral: '#3a4055', vaccinated: '#2de89a', infected: '#f5604a' };
 const STATE_LABEL = { neutral: 'Neutral', vaccinated: 'Vaccinated', infected: 'Infected' };
+const STATE_RGB   = { neutral: [58, 64, 85], vaccinated: [45, 232, 154], infected: [245, 96, 74] };
+const SUSCEPTIBLE_COLOR = '#f5a623';
 
-// State index for canvas rendering
-const STATE_IDX = { neutral: 0, vaccinated: 1, infected: 2 };
-
-// ── Parse agent timelines ─────────────────────────────────────────────────────
+// ── Data preparation ──────────────────────────────────────────────────────────
 const agentNames = Object.keys(AGENTS_DATA);
 const N = agentNames.length;
 
-// Build sorted transition list per agent — same as before
 const agentTimelines = {};
+const allTimestamps  = new Set();
 for (const name of agentNames) {
   const rows = AGENTS_DATA[name] || [];
-  const transitions = [];
-  for (const row of rows) {
-    if (row.state && row.timestamp != null) {
-      transitions.push({ timestamp: row.timestamp, state: row.state });
-    }
-  }
-  transitions.sort((a, b) => a.timestamp - b.timestamp);
-  agentTimelines[name] = transitions;
+  agentTimelines[name] = rows
+    .filter(r => r.state && r.timestamp != null)
+    .map(r => ({ timestamp: r.timestamp, state: r.state }))
+    .sort((a, b) => a.timestamp - b.timestamp);
+  for (const r of rows) if (r.timestamp != null) allTimestamps.add(r.timestamp);
 }
-
-const allTimestamps = new Set();
-for (const name of agentNames) {
-  for (const row of AGENTS_DATA[name] || []) {
-    if (row.timestamp != null) allTimestamps.add(row.timestamp);
-  }
-}
-const sortedTimestamps = [...allTimestamps].sort((a, b) => a - b);
 
 const MAX_STEPS = 300;
 function subsample(arr, maxN) {
@@ -41,79 +28,43 @@ function subsample(arr, maxN) {
   const step = arr.length / maxN;
   return Array.from({ length: maxN }, (_, i) => arr[Math.floor(i * step)]);
 }
-const steps = subsample(sortedTimestamps, MAX_STEPS);
-const tMin = steps[0] ?? 0;
-const tMax = steps[steps.length - 1] ?? 1;
+const steps = subsample([...allTimestamps].sort((a, b) => a - b), MAX_STEPS);
+const tMin  = steps[0] ?? 0;
+const tMax  = steps[steps.length - 1] ?? 1;
 
-let netStateMap = {};
-
-// ── PERF: Binary-search getStateAt instead of linear scan ────────────────────
-function getStateAt(name, ts) {
-  const tl = agentTimelines[name];
-  if (!tl || !tl.length) return 'neutral';
-  // Binary search for last entry with timestamp <= ts
-  let lo = 0, hi = tl.length - 1, result = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >>> 1;
-    if (tl[mid].timestamp <= ts) { result = mid; lo = mid + 1; }
-    else hi = mid - 1;
-  }
-  return result === -1 ? 'neutral' : tl[result].state;
-}
-
-// ── PERF: Pre-build per-agent state snapshots for all steps ──────────────────
-// agentStepStates[agentIdx][stepIdx] = state string
-// This turns repeated getStateAt calls during playback into O(1) lookups.
-const agentStepStates = new Array(N);
-for (let ai = 0; ai < N; ai++) {
-  const name = agentNames[ai];
+// agentStepStates[agentIdx][stepIdx] -> state, built with one forward pass per agent
+const agentStepStates = agentNames.map(name => {
   const tl   = agentTimelines[name];
   const snap = new Array(steps.length);
-  let tlIdx  = -1;          // last tl entry applied
-  let cur    = 'neutral';
-  let nextTlIdx = 0;
-
+  let cur = 'neutral', next = 0;
   for (let si = 0; si < steps.length; si++) {
-    const ts = steps[si];
-    // Advance timeline pointer while next entry is still <= ts
-    while (nextTlIdx < tl.length && tl[nextTlIdx].timestamp <= ts) {
-      cur = tl[nextTlIdx].state;
-      nextTlIdx++;
-    }
+    while (next < tl.length && tl[next].timestamp <= steps[si]) cur = tl[next++].state;
     snap[si] = cur;
   }
-  agentStepStates[ai] = snap;
-}
+  return snap;
+});
 
-// Fast lookup — replaces getStateAt for known step indices
-function getStateAtStep(agentIdx, stepIdx) {
-  return agentStepStates[agentIdx][stepIdx];
-}
-
-// ── Precompute state counts using snapshot array ──────────────────────────────
 const stateCounts = steps.map((_, si) => {
   const counts = { neutral: 0, vaccinated: 0, infected: 0 };
-  for (let ai = 0; ai < N; ai++) {
-    const s = agentStepStates[ai][si];
-    counts[s] = (counts[s] || 0) + 1;
-  }
+  for (let ai = 0; ai < N; ai++) counts[agentStepStates[ai][si]]++;
   return counts;
 });
 
 // ── App state ─────────────────────────────────────────────────────────────────
 let currentStep = steps.length - 1;
-let playing = false;
-let playTimer = null;
-let playSpeed = 200;
+let playing     = false;
+let playTimer   = null;
+let playSpeed   = 200;
 
-// ── Boot ──────────────────────────────────────────────────────────────────────
-Chart.defaults.color = '#8899bb';
+let stackedChart = null, pieChart = null, growthChart = null;
+
+Chart.defaults.color       = '#8899bb';
 Chart.defaults.borderColor = '#252e42';
 Chart.defaults.font.family = 'Space Mono, monospace';
 
-let stackedChart = null;
-let pieChart = null;
-let growthChart = null;
+const AXIS_TICK = { color: '#7a82a0', font: { size: 10, family: 'Space Mono' } };
+const AXIS_GRID = { color: '#1b2235' };
+const TOOLTIP   = { backgroundColor: '#1c2030', borderColor: '#2a3045', borderWidth: 1 };
 
 function init() {
   renderStats();
@@ -122,24 +73,22 @@ function init() {
   buildPieChart();
   buildGrowthChart();
   buildTransitionsTable();
-  buildAgentDotGrid();   // now canvas-based
+  buildAgentDotGrid();
   buildScrubber();
   initNetworkGraph();
   updateToStep(steps.length - 1);
 }
 
-// ── Stats bar ─────────────────────────────────────────────────────────────────
+// ── Header / sidebar ──────────────────────────────────────────────────────────
 function renderStats() {
   document.getElementById('stats-bar').innerHTML = `
     <span class="stat-item"><span class="stat-val">${N}</span>&nbsp;agents</span>
     <span class="stat-item"><span class="stat-val">${steps.length}</span>&nbsp;time steps</span>
     <span class="stat-item"><span class="stat-val">${fmtDateTime(tMin)}</span>&nbsp;start</span>
-    <span class="stat-item"><span class="stat-val">${fmtDateTime(tMax)}</span>&nbsp;end</span>
-  `;
+    <span class="stat-item"><span class="stat-val">${fmtDateTime(tMax)}</span>&nbsp;end</span>`;
   document.getElementById('hdr-count').textContent = `${N} agents`;
 }
 
-// ── State cards (sidebar) ─────────────────────────────────────────────────────
 function buildStateCards() {
   document.getElementById('state-cards').innerHTML = STATES.map(s => `
     <div class="state-card ${s}">
@@ -160,26 +109,26 @@ function updateStateCards(counts) {
   }
 }
 
-// ── Stacked area chart ────────────────────────────────────────────────────────
+// ── Charts ────────────────────────────────────────────────────────────────────
 function buildTimelineChart() {
   const canvas = document.getElementById('stacked-canvas');
   if (!canvas) return;
 
-  const labels = steps.map(ts => fmtDateTime(ts));
-  const datasets = STATES.map(s => ({
-    label: STATE_LABEL[s],
-    data: stateCounts.map(c => c[s] || 0),
-    backgroundColor: STATE_COLOR[s] + (s === 'neutral' ? '88' : 'cc'),
-    borderColor: STATE_COLOR[s],
-    borderWidth: 1.5,
-    fill: true,
-    tension: 0.3,
-    pointRadius: 0,
-  }));
-
   stackedChart = new Chart(canvas, {
     type: 'line',
-    data: { labels, datasets },
+    data: {
+      labels: steps.map(fmtDateTime),
+      datasets: STATES.map(s => ({
+        label: STATE_LABEL[s],
+        data: stateCounts.map(c => c[s] || 0),
+        backgroundColor: STATE_COLOR[s] + (s === 'neutral' ? '88' : 'cc'),
+        borderColor: STATE_COLOR[s],
+        borderWidth: 1.5,
+        fill: true,
+        tension: 0.3,
+        pointRadius: 0,
+      })),
+    },
     options: {
       responsive: true,
       maintainAspectRatio: false,
@@ -187,38 +136,20 @@ function buildTimelineChart() {
       plugins: {
         legend: { display: false },
         tooltip: {
-          backgroundColor: '#1c2030',
-          borderColor: '#2a3045',
-          borderWidth: 1,
-          titleColor: '#e8ecf5',
-          bodyColor: '#8899bb',
-          callbacks: {
-            label: ctx => ` ${ctx.dataset.label}: ${ctx.raw} (${((ctx.raw / N) * 100).toFixed(1)}%)`,
-          },
+          ...TOOLTIP, titleColor: '#e8ecf5', bodyColor: '#8899bb',
+          callbacks: { label: c => ` ${c.dataset.label}: ${c.raw} (${((c.raw / N) * 100).toFixed(1)}%)` },
         },
       },
       scales: {
-        x: {
-          stacked: true,
-          ticks: { color: '#7a82a0', font: { size: 10, family: 'Space Mono' }, maxTicksLimit: 8, maxRotation: 0 },
-          grid: { color: '#1b2235' },
-        },
-        y: {
-          stacked: true,
-          min: 0, max: N,
-          ticks: { color: '#7a82a0', font: { size: 10, family: 'Space Mono' } },
-          grid: { color: '#1b2235' },
-        },
+        x: { stacked: true, ticks: { ...AXIS_TICK, maxTicksLimit: 8, maxRotation: 0 }, grid: AXIS_GRID },
+        y: { stacked: true, min: 0, max: N, ticks: AXIS_TICK, grid: AXIS_GRID },
       },
       animation: { duration: 0 },
-      onClick: (e, elements, chart) => {
-        if (elements.length) updateToStep(elements[0].index);
-      },
+      onClick: (e, elements) => { if (elements.length) updateToStep(elements[0].index); },
     },
   });
 }
 
-// ── Pie / donut chart ─────────────────────────────────────────────────────────
 function buildPieChart() {
   const canvas = document.getElementById('pie-canvas');
   if (!canvas) return;
@@ -241,14 +172,7 @@ function buildPieChart() {
       cutout: '62%',
       plugins: {
         legend: { display: false },
-        tooltip: {
-          backgroundColor: '#1c2030',
-          borderColor: '#2a3045',
-          borderWidth: 1,
-          callbacks: {
-            label: ctx => ` ${ctx.label}: ${ctx.raw} (${((ctx.raw / N) * 100).toFixed(1)}%)`,
-          },
-        },
+        tooltip: { ...TOOLTIP, callbacks: { label: c => ` ${c.label}: ${c.raw} (${((c.raw / N) * 100).toFixed(1)}%)` } },
       },
       animation: { duration: 150 },
     },
@@ -261,64 +185,28 @@ function updatePieChart(counts) {
   pieChart.update();
 }
 
-// ── Daily growth / rate chart ─────────────────────────────────────────────────
 function buildGrowthChart() {
   const canvas = document.getElementById('growth-canvas');
   if (!canvas) return;
 
-  const newInfected = stateCounts.map((c, i) => {
-    if (i === 0) return 0;
-    return Math.max(0, c.infected - stateCounts[i - 1].infected);
-  });
-  const newVacc = stateCounts.map((c, i) => {
-    if (i === 0) return 0;
-    return Math.max(0, c.vaccinated - stateCounts[i - 1].vaccinated);
-  });
+  const delta = state => stateCounts.map((c, i) => i === 0 ? 0 : Math.max(0, c[state] - stateCounts[i - 1][state]));
 
   growthChart = new Chart(canvas, {
     type: 'bar',
     data: {
-      labels: steps.map(ts => fmtDateTime(ts)),
+      labels: steps.map(fmtDateTime),
       datasets: [
-        {
-          label: 'New infected',
-          data: newInfected,
-          backgroundColor: '#f5604a88',
-          borderColor: '#f5604a',
-          borderWidth: 1,
-          order: 2,
-        },
-        {
-          label: 'New vaccinated',
-          data: newVacc,
-          backgroundColor: '#2de89a66',
-          borderColor: '#2de89a',
-          borderWidth: 1,
-          order: 1,
-        },
+        { label: 'New infected',   data: delta('infected'),   backgroundColor: '#f5604a88', borderColor: '#f5604a', borderWidth: 1, order: 2 },
+        { label: 'New vaccinated', data: delta('vaccinated'), backgroundColor: '#2de89a66', borderColor: '#2de89a', borderWidth: 1, order: 1 },
       ],
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          backgroundColor: '#1c2030',
-          borderColor: '#2a3045',
-          borderWidth: 1,
-          bodyColor: '#8899bb',
-        },
-      },
+      plugins: { legend: { display: false }, tooltip: { ...TOOLTIP, bodyColor: '#8899bb' } },
       scales: {
-        x: {
-          ticks: { color: '#7a82a0', font: { size: 10, family: 'Space Mono' }, maxTicksLimit: 8, maxRotation: 0 },
-          grid: { color: '#1b2235' },
-        },
-        y: {
-          ticks: { color: '#7a82a0', font: { size: 10, family: 'Space Mono' } },
-          grid: { color: '#1b2235' },
-        },
+        x: { ticks: { ...AXIS_TICK, maxTicksLimit: 8, maxRotation: 0 }, grid: AXIS_GRID },
+        y: { ticks: AXIS_TICK, grid: AXIS_GRID },
       },
       animation: { duration: 0 },
     },
@@ -327,107 +215,68 @@ function buildGrowthChart() {
 
 // ── Transition table ──────────────────────────────────────────────────────────
 function buildTransitionsTable() {
-  // Log agents with impossible reverse transitions
-  const reverseTransitions = [];
+  const illegal = [], trans = {};
   for (const name of agentNames) {
-    const tl = agentTimelines[name];
     let prev = 'neutral';
-    for (const { state, timestamp } of tl) {
-      if (state !== prev) {
-        const isIllegal =
-          (prev === 'infected'   && state === 'neutral') ||
-          (prev === 'vaccinated' && state === 'neutral');
-        if (isIllegal) {
-          reverseTransitions.push({ agent: name, from: prev, to: state, timestamp });
-        }
-        prev = state;
-      }
+    for (const { state, timestamp } of agentTimelines[name]) {
+      if (state === prev) continue;
+      if ((prev === 'infected' || prev === 'vaccinated') && state === 'neutral')
+        illegal.push({ agent: name, from: prev, to: state, timestamp });
+      const key = `${prev}→${state}`;
+      trans[key] = (trans[key] || 0) + 1;
+      prev = state;
     }
   }
-  if (reverseTransitions.length) {
-    console.warn(`[epidemic] ${reverseTransitions.length} illegal transition(s) detected:`);
-    console.table(reverseTransitions);
-  } else {
-    console.info('[epidemic] No illegal transitions found.');
-  }
-  const trans = {};
-  for (const name of agentNames) {
-    const tl = agentTimelines[name];
-    let prev = 'neutral';
-    for (const { state } of tl) {
-      if (state !== prev) {
-        const key = `${prev}→${state}`;
-        trans[key] = (trans[key] || 0) + 1;
-        prev = state;
-      }
-    }
+  if (illegal.length) {
+    console.warn(`[epidemic] ${illegal.length} illegal transition(s) detected:`);
+    console.table(illegal);
   }
 
-  const sorted = Object.entries(trans).sort((a, b) => b[1] - a[1]);
-  const maxCount = sorted[0]?.[1] || 1;
   const tbody = document.getElementById('trans-tbody');
   if (!tbody) return;
 
+  const sorted = Object.entries(trans).sort((a, b) => b[1] - a[1]);
   if (!sorted.length) {
     tbody.innerHTML = `<tr><td colspan="2" style="padding:16px;color:var(--muted);font-size:.8rem;text-align:center">No state transitions found in logs.</td></tr>`;
     return;
   }
 
+  const maxCount = sorted[0][1];
   tbody.innerHTML = sorted.map(([key, count]) => {
     const [from, to] = key.split('→');
     const pct = ((count / maxCount) * 100).toFixed(0);
-    const barColor = STATE_COLOR[to] || '#5b8df6';
     return `<tr>
       <td>
         <span class="trans-from ${from}">${STATE_LABEL[from] || from}</span>
         <span class="trans-arrow">→</span>
         <span class="trans-to ${to}">${STATE_LABEL[to] || to}</span>
-        <div class="trans-bar-wrap"><div class="trans-bar" style="width:${pct}%;background:${barColor}"></div></div>
+        <div class="trans-bar-wrap"><div class="trans-bar" style="width:${pct}%;background:${STATE_COLOR[to] || '#5b8df6'}"></div></div>
       </td>
       <td><span class="trans-count">${count.toLocaleString()}</span></td>
     </tr>`;
   }).join('');
 }
 
-// ── PERF: Canvas-based agent dot grid ─────────────────────────────────────────
-// Replaces 14k DOM elements with a single <canvas> draw call per step.
-
+// ── Agent dot grid (single canvas) ────────────────────────────────────────────
 let dotCanvas = null;
-let dotCtx    = null;
-// Pre-parse colors once as RGB arrays for fast canvas fillStyle setting
-const STATE_RGB = {
-  neutral:    [58,  64,  85],
-  vaccinated: [45, 232, 154],
-  infected:   [245, 96,  74],
-};
 
 function buildAgentDotGrid() {
   const wrap = document.getElementById('agent-dot-grid');
   if (!wrap) return;
-
-  // Replace the wrap contents with a canvas
   wrap.innerHTML = '';
   dotCanvas = document.createElement('canvas');
   dotCanvas.style.display = 'block';
   wrap.appendChild(dotCanvas);
-
-  // Initial draw will happen via updateDotGrid
 }
 
 function updateDotGrid(stepIdx) {
-  if (!dotCanvas) return;
-  const wrap = dotCanvas.parentElement;
+  const wrap = dotCanvas?.parentElement;
   if (!wrap) return;
 
-  const DOT  = 9;   // dot width/height in px
-  const GAP  = 3;   // gap between dots
-  const CELL = DOT + GAP;
-
-  const wrapW = wrap.clientWidth || 400;
-  const cols  = Math.max(1, Math.floor((wrapW + GAP) / CELL));
-  const rows  = Math.ceil(N / cols);
-
-  const dpr = window.devicePixelRatio || 1;
+  const DOT = 9, GAP = 3, CELL = DOT + GAP;
+  const cols = Math.max(1, Math.floor(((wrap.clientWidth || 400) + GAP) / CELL));
+  const rows = Math.ceil(N / cols);
+  const dpr  = window.devicePixelRatio || 1;
   const cssW = cols * CELL - GAP;
   const cssH = rows * CELL - GAP;
 
@@ -440,61 +289,47 @@ function updateDotGrid(stepIdx) {
   ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, cssW, cssH);
 
-  // Draw all dots in one pass, batched by state color to minimize fillStyle changes
-  // First pass: group agent indices by state at this step
   const groups = { neutral: [], vaccinated: [], infected: [] };
-  for (let ai = 0; ai < N; ai++) {
-    const s = agentStepStates[ai][stepIdx] || 'neutral';
-    groups[s].push(ai);
-  }
+  for (let ai = 0; ai < N; ai++) groups[agentStepStates[ai][stepIdx] || 'neutral'].push(ai);
 
   for (const [state, indices] of Object.entries(groups)) {
     if (!indices.length) continue;
-    const [r, g, b] = STATE_RGB[state];
-    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fillStyle = `rgb(${STATE_RGB[state].join(',')})`;
     ctx.beginPath();
-    for (const ai of indices) {
-      const col = ai % cols;
-      const row = Math.floor(ai / cols);
-      const x   = col * CELL;
-      const y   = row * CELL;
-      // Rounded rect (DOT×DOT, radius 2)
-      ctx.roundRect(x, y, DOT, DOT, 2);
-    }
+    for (const ai of indices) ctx.roundRect((ai % cols) * CELL, Math.floor(ai / cols) * CELL, DOT, DOT, 2);
     ctx.fill();
   }
 }
 
-// ── Computed metrics ──────────────────────────────────────────────────────────
+// ── Metrics tiles ─────────────────────────────────────────────────────────────
 function buildMetricsPanel(stepIdx) {
-  const cur = stateCounts[stepIdx] || { neutral: 0, vaccinated: 0, infected: 0 };
-  const inf = cur.infected;
-  const vacc = cur.vaccinated;
-  const neu = cur.neutral;
+  const container = document.getElementById('metrics-tiles');
+  if (!container) return;
 
-  const peak = Math.max(...stateCounts.map(c => c.infected));
-  const peakStep = stateCounts.findIndex(c => c.infected === peak);
-  const peakTime = steps[peakStep] ? fmtDateTime(steps[peakStep]) : '—';
+  const { infected: inf, vaccinated: vacc, neutral: neu } =
+    stateCounts[stepIdx] || { neutral: 0, vaccinated: 0, infected: 0 };
+
+  const peak       = Math.max(...stateCounts.map(c => c.infected));
+  const peakStep   = stateCounts.findIndex(c => c.infected === peak);
+  const peakTime   = steps[peakStep] ? fmtDateTime(steps[peakStep]) : '—';
   const attackRate = ((inf + vacc) / N * 100).toFixed(1);
+  const pct        = v => ((v / N) * 100).toFixed(1) + '% of pop';
 
   let growthRate = '—';
   if (stepIdx > 0) {
     const prev = stateCounts[stepIdx - 1].infected;
-    if (prev > 0) growthRate = ((inf - prev) / prev * 100).toFixed(1) + '%';
-    else if (inf > 0) growthRate = '+∞';
-    else growthRate = '0%';
+    growthRate = prev > 0 ? ((inf - prev) / prev * 100).toFixed(1) + '%' : inf > 0 ? '+∞' : '0%';
   }
 
-  const container = document.getElementById('metrics-tiles');
-  if (!container) return;
-
   container.innerHTML = [
-    { label: 'Infected now',   val: inf.toLocaleString(),  sub: ((inf/N)*100).toFixed(1)+'% of pop', cls: inf > 0 ? 'neg' : 'neu' },
-    { label: 'Vaccinated now', val: vacc.toLocaleString(), sub: ((vacc/N)*100).toFixed(1)+'% of pop', cls: vacc > 0 ? 'pos' : 'neu' },
-    { label: 'Susceptible',    val: neu.toLocaleString(),  sub: ((neu/N)*100).toFixed(1)+'% of pop', cls: 'neu' },
-    { label: 'Peak infections', val: peak.toLocaleString(), sub: peakTime, cls: 'neg' },
-    { label: 'Attack rate',    val: attackRate+'%', sub: 'infected or vacc', cls: parseFloat(attackRate) > 50 ? 'neg' : parseFloat(attackRate) > 20 ? 'neu' : 'pos' },
-    { label: 'Growth (Δ)',     val: growthRate, sub: 'vs prev step', cls: (growthRate.startsWith('+') || growthRate.startsWith('∞')) ? 'neg' : 'pos' },
+    { label: 'Infected now',    val: inf.toLocaleString(),  sub: pct(inf),  cls: inf > 0 ? 'neg' : 'neu' },
+    { label: 'Vaccinated now',  val: vacc.toLocaleString(), sub: pct(vacc), cls: vacc > 0 ? 'pos' : 'neu' },
+    { label: 'Susceptible',     val: neu.toLocaleString(),  sub: pct(neu),  cls: 'neu' },
+    { label: 'Peak infections', val: peak.toLocaleString(), sub: peakTime,   cls: 'neg' },
+    { label: 'Attack rate',     val: attackRate + '%',      sub: 'infected or vacc',
+      cls: +attackRate > 50 ? 'neg' : +attackRate > 20 ? 'neu' : 'pos' },
+    { label: 'Growth (Δ)',      val: growthRate,            sub: 'vs prev step',
+      cls: growthRate.startsWith('+') ? 'neg' : 'pos' },
   ].map(t => `
     <div class="metric-tile">
       <div class="metric-tile-label">${t.label}</div>
@@ -503,25 +338,24 @@ function buildMetricsPanel(stepIdx) {
     </div>`).join('');
 }
 
-// ── Scrubber ──────────────────────────────────────────────────────────────────
+// ── Scrubber & playback ───────────────────────────────────────────────────────
 function buildScrubber() {
   const track = document.getElementById('scrub-track');
   if (!track) return;
 
-  const move = (clientX) => {
+  const move = clientX => {
     const rect = track.getBoundingClientRect();
     const f = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    const idx = Math.round(f * (steps.length - 1));
-    updateToStep(idx);
+    updateToStep(Math.round(f * (steps.length - 1)));
   };
 
   let dragging = false;
   track.addEventListener('mousedown', e => { dragging = true; move(e.clientX); });
   window.addEventListener('mousemove', e => { if (dragging) move(e.clientX); });
-  window.addEventListener('mouseup', () => { dragging = false; });
+  window.addEventListener('mouseup',   () => { dragging = false; });
   track.addEventListener('touchstart', e => { dragging = true; move(e.touches[0].clientX); }, { passive: true });
   window.addEventListener('touchmove', e => { if (dragging) move(e.touches[0].clientX); }, { passive: true });
-  window.addEventListener('touchend', () => { dragging = false; });
+  window.addEventListener('touchend',  () => { dragging = false; });
 }
 
 function updateScrubber(idx) {
@@ -539,81 +373,64 @@ function updateStepBadge(idx) {
   if (el) el.textContent = `Step ${idx + 1} / ${steps.length}`;
 }
 
-// ── Master update ─────────────────────────────────────────────────────────────
 function updateToStep(idx) {
   currentStep = Math.max(0, Math.min(steps.length - 1, idx));
-  const ts = steps[currentStep];
   const counts = stateCounts[currentStep] || { neutral: 0, vaccinated: 0, infected: 0 };
 
   updateStateCards(counts);
   updatePieChart(counts);
-  updateDotGrid(currentStep);   // pass step index, not timestamp
+  updateDotGrid(currentStep);
   updateScrubber(currentStep);
   updateStepBadge(currentStep);
   buildMetricsPanel(currentStep);
-  updateNetworkGraph(ts);
+  updateNetworkGraph(currentStep);
 }
 
-// ── Playback ──────────────────────────────────────────────────────────────────
+function setPlayButton(isPlaying) {
+  const btn = document.getElementById('play-btn');
+  if (!btn) return;
+  btn.textContent = isPlaying ? '⏸ Pause' : '▶ Play';
+  btn.classList.toggle('playing', isPlaying);
+}
+
 function togglePlay() {
   playing = !playing;
-  const btn = document.getElementById('play-btn');
-  if (btn) {
-    btn.textContent = playing ? '⏸ Pause' : '▶ Play';
-    btn.classList.toggle('playing', playing);
-  }
-  if (playing) {
-    if (currentStep >= steps.length - 1) updateToStep(0);
-    tick();
-  } else {
-    clearTimeout(playTimer);
-  }
+  setPlayButton(playing);
+  if (!playing) { clearTimeout(playTimer); return; }
+  if (currentStep >= steps.length - 1) updateToStep(0);
+  tick();
 }
 
 function tick() {
   if (!playing) return;
-  const next = currentStep + 1;
-  if (next >= steps.length) {
-    playing = false;
-    const btn = document.getElementById('play-btn');
-    if (btn) { btn.textContent = '▶ Play'; btn.classList.remove('playing'); }
-    return;
-  }
-  updateToStep(next);
+  if (currentStep + 1 >= steps.length) { playing = false; setPlayButton(false); return; }
+  updateToStep(currentStep + 1);
   playTimer = setTimeout(tick, playSpeed);
 }
 
 function setSpeed(ms) {
   playSpeed = ms;
-  document.querySelectorAll('.speed-btn').forEach(b => {
-    b.classList.toggle('active', +b.dataset.speed === ms);
-  });
+  document.querySelectorAll('.speed-btn').forEach(b => b.classList.toggle('active', +b.dataset.speed === ms));
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
 function fmtDateTime(ms) {
   return new Date(ms).toLocaleString([], { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
-// ════════════════════════════════════════════════════════════════════════════════
-// ── Network Graph (D3 force-directed) ────────────────────────────────────────
-// ════════════════════════════════════════════════════════════════════════════════
+// ── Network graph (D3 force layout) ───────────────────────────────────────────
+// Edge { from, to } means `from` follows `to`; a follower of an active node is exposed.
+let netSvg = null, netSim = null, netG = null;
+let netNodes = [], netEdges = [];
+let netStateMap = {};
+let followersOf = {};   // followee -> Set<follower>
 
-let netSvg = null;
-let netSim = null;
-let netG   = null;
-let netZoom = null;
-let netNodes = [];
-let netEdges = [];
-
-let fullAdjacency = {};
-let fullAdjacencyFollowers = {};
+const nodeRadius = d => d.isSusceptible ? 6 : 9;
+const edgeEnds   = e => [String(e.from ?? e.source), String(e.to ?? e.target)];
 
 function initNetworkGraph() {
-  const svgEl = document.getElementById('net-svg');
   const emptyEl = document.getElementById('net-empty');
 
-  if (!NETWORK_DATA || !NETWORK_DATA.loaded) {
+  if (!NETWORK_DATA?.loaded) {
     if (emptyEl) {
       emptyEl.style.display = 'flex';
       emptyEl.textContent = NETWORK_DATA?.error
@@ -623,46 +440,24 @@ function initNetworkGraph() {
     return;
   }
 
-  // FIXED: edges are { from, to } meaning from-agent follows to-agent.
-  // Build adjacency: followees[follower] = Set of agents they follow.
-  // Build reverse:  followers[followee] = Set of agents that follow them.
-  fullAdjacency = {};          // follower → Set<followee>
-  fullAdjacencyFollowers = {}; // followee → Set<follower>
-
+  followersOf = {};
   for (const edge of NETWORK_DATA.edges) {
-    // Support both { from, to } and legacy { source, target }
-    const follower = String(edge.from ?? edge.source);
-    const followee = String(edge.to   ?? edge.target);
-
-    if (!fullAdjacency[follower])          fullAdjacency[follower]          = new Set();
-    if (!fullAdjacencyFollowers[followee]) fullAdjacencyFollowers[followee] = new Set();
-
-    fullAdjacency[follower].add(followee);
-    fullAdjacencyFollowers[followee].add(follower);
+    const [follower, followee] = edgeEnds(edge);
+    (followersOf[followee] ||= new Set()).add(follower);
   }
 
-  netSvg = d3.select(svgEl);
+  netSvg = d3.select('#net-svg');
   netG   = netSvg.append('g').attr('class', 'net-root');
-
-  netZoom = d3.zoom()
-    .scaleExtent([0.1, 6])
-    .on('zoom', e => netG.attr('transform', e.transform));
-  netSvg.call(netZoom);
+  netSvg.call(d3.zoom().scaleExtent([0.1, 6]).on('zoom', e => netG.attr('transform', e.transform)));
 
   const defs = netSvg.append('defs');
   ['infected', 'vaccinated', 'neutral', 'susceptible'].forEach(state => {
     defs.append('marker')
-        .attr('id', `arrow-${state}`)
-        .attr('viewBox', '0 -4 8 8')
-        .attr('refX', 8)
-        .attr('refY', 0)
-        .attr('markerWidth', 5)
-        .attr('markerHeight', 5)
-        .attr('orient', 'auto')
-        .append('path')
-          .attr('d', 'M0,-4L8,0L0,4')
-          .attr('fill', state === 'susceptible' ? '#f5a623' : STATE_COLOR[state] ?? '#5b8df6')
-          .attr('opacity', 0.6);
+      .attr('id', `arrow-${state}`).attr('viewBox', '0 -4 8 8')
+      .attr('refX', 8).attr('refY', 0).attr('markerWidth', 5).attr('markerHeight', 5).attr('orient', 'auto')
+      .append('path').attr('d', 'M0,-4L8,0L0,4')
+      .attr('fill', state === 'susceptible' ? SUSCEPTIBLE_COLOR : STATE_COLOR[state] ?? '#5b8df6')
+      .attr('opacity', 0.6);
   });
 
   netG.append('g').attr('class', 'net-links');
@@ -675,11 +470,9 @@ function initNetworkGraph() {
     .alphaDecay(0.04)
     .on('tick', netTick);
 
-  document.getElementById('net-show-neutral').addEventListener('change',
-    () => updateNetworkGraph(steps[currentStep]));
-  document.getElementById('net-show-labels').addEventListener('change', () => {
-    netG.selectAll('.net-label')
-        .style('display', document.getElementById('net-show-labels').checked ? null : 'none');
+  document.getElementById('net-show-neutral').addEventListener('change', () => updateNetworkGraph(currentStep));
+  document.getElementById('net-show-labels').addEventListener('change', e => {
+    netG.selectAll('.net-label').style('display', e.target.checked ? null : 'none');
   });
   document.getElementById('net-freeze-layout').addEventListener('change', e => {
     if (e.target.checked) netSim.alphaTarget(0).stop();
@@ -687,81 +480,42 @@ function initNetworkGraph() {
   });
 }
 
-function updateNetworkGraph(ts) {
+function updateNetworkGraph(stepIdx) {
   if (!netSim || !netSvg) return;
 
   const showLabels = document.getElementById('net-show-labels')?.checked ?? false;
+  const frozen     = document.getElementById('net-freeze-layout')?.checked;
 
-  // ── 1. Snapshot current state for every agent ──────────────────────────────
   netStateMap = {};
-  for (const name of agentNames) netStateMap[name] = getStateAt(name, ts);
+  agentNames.forEach((name, ai) => { netStateMap[name] = agentStepStates[ai][stepIdx]; });
 
-  // ── 2. Classify nodes ──────────────────────────────────────────────────────
-  // Active = infected or vaccinated
-  const activeSet = new Set(agentNames.filter(n =>
-    netStateMap[n] === 'infected' || netStateMap[n] === 'vaccinated'
-  ));
+  const activeSet = new Set(agentNames.filter(n => netStateMap[n] === 'infected' || netStateMap[n] === 'vaccinated'));
 
-  // FIXED: A neutral node is susceptible if it *follows* (from→to) at least
-  // one active node — i.e. it appears as a follower of an active node.
+  // Susceptible = non-active follower of an active node.
   const susceptibleSet = new Set();
-  for (const activeId of activeSet) {
-    // Who follows this active node?
-    const followers = fullAdjacencyFollowers[activeId];
-    if (!followers) continue;
-    for (const follower of followers) {
+  for (const activeId of activeSet)
+    for (const follower of followersOf[activeId] || [])
       if (!activeSet.has(follower)) susceptibleSet.add(follower);
-    }
-  }
 
-  // ── 3. Decide which nodes are visible ─────────────────────────────────────
-  // Always show: all active nodes + all susceptible nodes.
-  // (The "show neutral" toggle no longer has a role for susceptibles since
-  //  susceptibility IS the criterion; you can repurpose it if desired.)
   const visibleSet = new Set([...activeSet, ...susceptibleSet]);
 
-  // ── 4. Decide which edges are visible ─────────────────────────────────────
-  // Show an edge (follower → followee) when:
-  //   (a) BOTH endpoints are active  — edges within the active cluster
-  //   (b) follower is susceptible AND followee is active  — the exposure edge
-  // Arrow direction mirrors the follow relationship: follower → followee.
+  // Show active↔active edges and susceptible→active (exposure) edges.
   const visibleEdges = [];
   for (const edge of NETWORK_DATA.edges) {
-    const follower = String(edge.from ?? edge.source);
-    const followee = String(edge.to   ?? edge.target);
-
-    const followerActive      = activeSet.has(follower);
-    const followeeActive      = activeSet.has(followee);
-    const followerSusceptible = susceptibleSet.has(follower);
-
-    // Case (a): both active
-    if (followerActive && followeeActive) {
-      visibleEdges.push({ follower, followee });
-      continue;
-    }
-    // Case (b): susceptible follower → active followee (the exposure link)
-    if (followerSusceptible && followeeActive) {
-      visibleEdges.push({ follower, followee });
-    }
-    // Edges where the followee is susceptible and follower is active are NOT
-    // shown — following an infected node creates exposure, not the reverse.
+    const [follower, followee] = edgeEnds(edge);
+    if (!activeSet.has(followee)) continue;
+    if (activeSet.has(follower) || susceptibleSet.has(follower)) visibleEdges.push({ follower, followee });
   }
 
-  // ── 5. Stats banner ────────────────────────────────────────────────────────
   const statEl = document.getElementById('net-stat');
   if (statEl) {
     statEl.innerHTML =
-      `<span>${activeSet.size}</span> active · ` +
-      `<span>${susceptibleSet.size}</span> susceptible · ` +
-      `<span>${visibleEdges.length}</span> edges`;
+      `<span>${activeSet.size}</span> active · <span>${susceptibleSet.size}</span> susceptible · <span>${visibleEdges.length}</span> edges`;
   }
 
   const emptyEl = document.getElementById('net-empty');
   if (!visibleSet.size) {
-    if (emptyEl) {
-      emptyEl.style.display = 'flex';
-      emptyEl.textContent = 'No infected or vaccinated agents at this step.';
-    }
+    if (emptyEl) { emptyEl.style.display = 'flex'; emptyEl.textContent = 'No infected or vaccinated agents at this step.'; }
     netG.select('.net-links').selectAll('*').remove();
     netG.select('.net-nodes').selectAll('*').remove();
     netSim.stop();
@@ -769,110 +523,61 @@ function updateNetworkGraph(ts) {
   }
   if (emptyEl) emptyEl.style.display = 'none';
 
-  // ── 6. Build node data, preserving x/y positions ──────────────────────────
-  const oldNodeMap = new Map(netNodes.map(n => [n.id, n]));
+  // Keep x/y of nodes that were already laid out.
+  const oldNodes = new Map(netNodes.map(n => [n.id, n]));
   netNodes = [...visibleSet].map(id => {
-    const old = oldNodeMap.get(id);
-    const state = activeSet.has(id) ? netStateMap[id] : 'susceptible';
-    return old
-      ? { ...old, state, isSusceptible: susceptibleSet.has(id) }
-      : { id,     state, isSusceptible: susceptibleSet.has(id) };
+    const fresh = { id, state: activeSet.has(id) ? netStateMap[id] : 'susceptible', isSusceptible: susceptibleSet.has(id) };
+    return oldNodes.has(id) ? { ...oldNodes.get(id), ...fresh } : fresh;
   });
+  netEdges = visibleEdges.map(e => ({ source: e.follower, target: e.followee }));
 
-  const nodeIds = new Set(netNodes.map(n => n.id));
-  // Store as { source: follower, target: followee } so D3 link force resolves them
-  netEdges = visibleEdges
-    .filter(e => nodeIds.has(e.follower) && nodeIds.has(e.followee))
-    .map(e => ({ source: e.follower, target: e.followee }));
-
-  // ── 7. Render links ────────────────────────────────────────────────────────
-  const SUSCEPTIBLE_COLOR = '#f5a623';
-
-  const linkSel = netG.select('.net-links')
-    .selectAll('line')
-    .data(netEdges, d => `${d.source}-${d.target}`);
-
+  // Links
+  const linkSel = netG.select('.net-links').selectAll('line').data(netEdges, d => `${d.source.id ?? d.source}-${d.target.id ?? d.target}`);
   linkSel.exit().remove();
+  linkSel.enter().append('line').attr('stroke-width', 1.2).attr('stroke-opacity', 0.55)
+    .merge(linkSel)
+    .each(function (d) {
+      const followeeId = typeof d.target === 'object' ? d.target.id : String(d.target);
+      const followerId = typeof d.source === 'object' ? d.source.id : String(d.source);
+      d3.select(this)
+        .attr('stroke', activeSet.has(followeeId) ? (STATE_COLOR[netStateMap[followeeId]] ?? '#5b8df6') : SUSCEPTIBLE_COLOR)
+        .attr('stroke-dasharray', susceptibleSet.has(followerId) ? '4,3' : null)
+        .attr('marker-end', `url(#arrow-${activeSet.has(followeeId) ? netStateMap[followeeId] : 'susceptible'})`);
+    });
 
-  const linkEnter = linkSel.enter().append('line')
-    .attr('stroke-width', 1.2)
-    .attr('stroke-opacity', 0.55);
-
-  const linkMerge = linkEnter.merge(linkSel);
-
-  linkMerge.each(function(d) {
-    // After simulation runs, d.source/d.target become node objects
-    const followeeId    = typeof d.target === 'object' ? d.target.id : String(d.target);
-    const followeeState = activeSet.has(followeeId) ? netStateMap[followeeId] : 'susceptible';
-    const strokeColor   = activeSet.has(followeeId)
-      ? (STATE_COLOR[followeeState] ?? '#5b8df6')
-      : SUSCEPTIBLE_COLOR;
-
-    d3.select(this)
-      .attr('stroke',           strokeColor)
-      .attr('stroke-dasharray', susceptibleSet.has(
-        typeof d.source === 'object' ? d.source.id : String(d.source)
-      ) ? '4,3' : null)
-      .attr('marker-end', `url(#arrow-${followeeState})`);
-  });
-
-  // ── 8. Render nodes ────────────────────────────────────────────────────────
-  const nodeSel = netG.select('.net-nodes')
-    .selectAll('g.net-node')
-    .data(netNodes, d => d.id);
-
+  // Nodes
+  const nodeSel = netG.select('.net-nodes').selectAll('g.net-node').data(netNodes, d => d.id);
   nodeSel.exit().remove();
 
-  const nodeEnter = nodeSel.enter().append('g')
-    .attr('class', 'net-node')
+  const nodeEnter = nodeSel.enter().append('g').attr('class', 'net-node')
     .call(d3.drag()
-      .on('start', (event, d) => {
-        if (!event.active) netSim.alphaTarget(0.3).restart();
-        d.fx = d.x; d.fy = d.y;
-      })
-      .on('drag', (event, d) => { d.fx = event.x; d.fy = event.y; })
-      .on('end', (event, d) => {
+      .on('start', (event, d) => { if (!event.active) netSim.alphaTarget(0.3).restart(); d.fx = d.x; d.fy = d.y; })
+      .on('drag',  (event, d) => { d.fx = event.x; d.fy = event.y; })
+      .on('end',   (event, d) => {
         if (!event.active) netSim.alphaTarget(0);
-        if (!document.getElementById('net-freeze-layout')?.checked) {
-          d.fx = null; d.fy = null;
-        }
-      })
-    );
+        if (!document.getElementById('net-freeze-layout')?.checked) { d.fx = null; d.fy = null; }
+      }));
 
   nodeEnter.append('circle').attr('stroke-width', 2);
-  nodeEnter.append('text')
-    .attr('class', 'net-label')
-    .attr('x', 12).attr('y', 4)
-    .attr('font-family', 'Space Mono, monospace')
-    .attr('font-size', '9px')
-    .attr('pointer-events', 'none');
+  nodeEnter.append('text').attr('class', 'net-label').attr('x', 12).attr('y', 4)
+    .attr('font-family', 'Space Mono, monospace').attr('font-size', '9px').attr('pointer-events', 'none');
   nodeEnter.append('title');
 
   const nodeMerge = nodeEnter.merge(nodeSel);
-
   nodeMerge.select('circle')
-    .attr('r', d => d.isSusceptible ? 6 : 9)
-    .attr('fill', d => {
-      if (d.isSusceptible) return SUSCEPTIBLE_COLOR + '55';
-      return STATE_COLOR[d.state] + 'cc';
-    })
+    .attr('r', nodeRadius)
+    .attr('fill', d => d.isSusceptible ? SUSCEPTIBLE_COLOR + '55' : STATE_COLOR[d.state] + 'cc')
     .attr('stroke', d => d.isSusceptible ? SUSCEPTIBLE_COLOR : STATE_COLOR[d.state]);
-
   nodeMerge.select('text')
     .text(d => d.id)
     .style('display', showLabels ? null : 'none')
     .attr('fill', d => d.isSusceptible ? '#a08030' : '#ccd6f0');
-
   nodeMerge.select('title')
-    .text(d => {
-      const role = d.isSusceptible ? 'susceptible' : STATE_LABEL[d.state] ?? d.state;
-      return `${d.id} · ${role}`;
-    });
+    .text(d => `${d.id} · ${d.isSusceptible ? 'susceptible' : STATE_LABEL[d.state] ?? d.state}`);
 
-  // ── 9. Restart simulation ──────────────────────────────────────────────────
+  // Restart simulation
   const svgEl = document.getElementById('net-svg');
-  const W = svgEl.clientWidth  || 600;
-  const H = svgEl.clientHeight || 460;
+  const W = svgEl.clientWidth || 600, H = svgEl.clientHeight || 460;
 
   netSim.nodes(netNodes).force('link').links(netEdges);
   netSim
@@ -880,73 +585,28 @@ function updateNetworkGraph(ts) {
     .force('x', d3.forceX(W / 2).strength(0.03))
     .force('y', d3.forceY(H / 2).strength(0.03));
 
-  const freeze = document.getElementById('net-freeze-layout')?.checked;
-  if (!freeze) {
-    netSim.alpha(0.4).restart();
-  } else {
+  if (frozen) {
     netSim.alpha(0.15).restart();
     setTimeout(() => netSim.alphaTarget(0).stop(), 1500);
+  } else {
+    netSim.alpha(0.4).restart();
   }
 }
 
-// netTick stays exactly the same, but update the state lookup for susceptibles:
 function netTick() {
-  netG.select('.net-links').selectAll('line')
-    .each(function(d) {
-      const sx = d.source.x, sy = d.source.y;
-      const tx = d.target.x, ty = d.target.y;
-      const dx = tx - sx, dy = ty - sy;
-      const len = Math.sqrt(dx * dx + dy * dy) || 1;
+  netG.select('.net-links').selectAll('line').each(function (d) {
+    const dx = d.target.x - d.source.x, dy = d.target.y - d.source.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const ARROW_PAD = 5;
+    const sOff = nodeRadius(d.source) / len;
+    const tOff = (nodeRadius(d.target) + ARROW_PAD) / len;
 
-      const targetR   = d.target.isSusceptible ? 6 : 9;
-      const sourceR   = d.source.isSusceptible ? 6 : 9;
-      const ARROW_PAD = 5;
-      const tOff = (targetR + ARROW_PAD) / len;
-      const sOff = sourceR / len;
+    d3.select(this)
+      .attr('x1', d.source.x + dx * sOff).attr('y1', d.source.y + dy * sOff)
+      .attr('x2', d.target.x - dx * tOff).attr('y2', d.target.y - dy * tOff);
+  });
 
-      // Arrow color follows the followee (target)
-      const followeeState = d.target.isSusceptible ? 'susceptible'
-        : (netStateMap[d.target.id] || 'neutral');
-
-      d3.select(this)
-        .attr('x1', sx + dx * sOff)
-        .attr('y1', sy + dy * sOff)
-        .attr('x2', tx - dx * tOff)
-        .attr('y2', ty - dy * tOff)
-        .attr('marker-end', `url(#arrow-${followeeState})`);
-    });
-
-  netG.select('.net-nodes').selectAll('g.net-node')
-    .attr('transform', d => `translate(${d.x},${d.y})`);
+  netG.select('.net-nodes').selectAll('g.net-node').attr('transform', d => `translate(${d.x},${d.y})`);
 }
 
-function netTick() {
-  netG.select('.net-links').selectAll('line')
-    .each(function(d) {
-      const sx = d.source.x, sy = d.source.y;
-      const tx = d.target.x, ty = d.target.y;
-      const dx = tx - sx, dy = ty - sy;
-      const len = Math.sqrt(dx * dx + dy * dy) || 1;
-
-      // Pull endpoint back to circle circumference + 4px for arrowhead
-      const targetR  = d.target.isNeighbour ? 6 : 9;
-      const sourceR  = d.source.isNeighbour ? 6 : 9;
-      const ARROW_PAD = 5;   // extra gap so head doesn't overlap fill
-      const tOff = (targetR + ARROW_PAD) / len;
-      const sOff = sourceR / len;
-
-      const tgtState = netStateMap[d.target.id] || 'neutral';
-      d3.select(this)
-        .attr('x1', sx + dx * sOff)
-        .attr('y1', sy + dy * sOff)
-        .attr('x2', tx - dx * tOff)
-        .attr('y2', ty - dy * tOff)
-        .attr('marker-end', `url(#arrow-${tgtState})`);
-    });
-
-  netG.select('.net-nodes').selectAll('g.net-node')
-    .attr('transform', d => `translate(${d.x},${d.y})`);
-}
-
-// ── Run ───────────────────────────────────────────────────────────────────────
 init();

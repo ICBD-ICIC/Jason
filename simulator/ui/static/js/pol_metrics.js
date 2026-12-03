@@ -1,5 +1,4 @@
 // pol_metrics.js — pure polarization maths (no DOM access).
-// Same formulas as polarization.js, extracted so explorer.js can reuse them.
 
 // ── Tree helpers ──────────────────────────────────────────────────────────────
 function buildTree(msgs) {
@@ -42,7 +41,7 @@ function collectSubtree(rootId, msgs) {
 }
 
 // ── Score helpers ─────────────────────────────────────────────────────────────
-// relation_abs: the root is worth +1
+// The root is worth +1.
 const getRelAbs = m => {
   const rel = +(m.variables?.public?.relation ?? 0);
   if (rel === 0) return 1;
@@ -50,7 +49,7 @@ const getRelAbs = m => {
   return (v !== undefined && v !== null && v !== '') ? +v : null;
 };
 
-// raw impact in [0,4] (vote-weighted mean)
+// Vote-weighted mean in [0, 4].
 const getImpact = m => {
   const votes = m.variables?.public?.votes;
   if (!Array.isArray(votes)) return null;
@@ -59,9 +58,7 @@ const getImpact = m => {
 };
 const getImpactNorm = m => { const i = getImpact(m); return i === null ? null : i / 4; };
 
-// depth = (distance to root + 1) / (max depth + 1)
-const normDepth = (m, depths, maxDepth) =>
-  ((depths[m.message.id] || 0) + 1) / (maxDepth + 1);
+const normDepth = (m, depths, maxDepth) => ((depths[m.message.id] || 0) + 1) / (maxDepth + 1);
 
 // score = impact × depth × relation_abs
 function getArgScore(m, depths, maxDepth) {
@@ -70,14 +67,13 @@ function getArgScore(m, depths, maxDepth) {
   return imp * normDepth(m, depths, maxDepth) * rel;
 }
 
-const muMaxFor = (n, maxDepth) =>
-  n > 0 ? 1 - (1 / n) * (maxDepth / (maxDepth + 1)) : 1;
+const muMaxFor = (n, maxDepth) => n > 0 ? 1 - (1 / n) * (maxDepth / (maxDepth + 1)) : 1;
 
-// (value, weight) per argument for each "individuals" variant
+/** (value, weight) per argument for each "individuals" variant. */
 function indValuesFn(metric) {
   switch (metric) {
     case 'continuous_ind_relabs':
-      return (m) => { const r = getRelAbs(m); return r !== null ? { val: r, w: 1 } : null; };
+      return m => { const r = getRelAbs(m); return r !== null ? { val: r, w: 1 } : null; };
     case 'continuous_ind_score':
       return (m, d, x) => { const s = getArgScore(m, d, x); return s !== null ? { val: s, w: 1 } : null; };
     case 'continuous_ind_impact':
@@ -93,19 +89,44 @@ function indValuesFn(metric) {
   }
 }
 
-// ── Shared computation from a list of { xi } individuals ──────────────────────
-function computeFromXiList(individuals) {
-  const N = individuals.length; if (!N) return null;
-  const pos     = individuals.filter(i => i.xi > 0);
-  const neg     = individuals.filter(i => i.xi < 0);
-  const Aplus   = pos.length / N;
-  const Aminus  = neg.length / N;
+// ── Shared pieces ─────────────────────────────────────────────────────────────
+const fixed = (v, n = 3) => v !== null ? v.toFixed(n) : '—';
+
+/** Polarization stats from a list of signed values. */
+function polarizationStats(values) {
+  const n       = values.length;
+  const pos     = values.filter(v => v > 0);
+  const neg     = values.filter(v => v < 0);
+  const Aplus   = pos.length / n;
+  const Aminus  = neg.length / n;
   const deltaA  = Math.abs(Aplus - Aminus);
-  const gcPlus  = pos.length ? pos.reduce((s, i) => s + i.xi, 0) / pos.length : null;
-  const gcMinus = neg.length ? neg.reduce((s, i) => s + i.xi, 0) / neg.length : null;
+  const mean    = list => list.reduce((s, v) => s + v, 0) / list.length;
+  const gcPlus  = pos.length ? mean(pos) : null;
+  const gcMinus = neg.length ? mean(neg) : null;
   const d       = (gcPlus !== null && gcMinus !== null) ? Math.abs(gcPlus - gcMinus) / 2 : 0;
   const mu      = (gcPlus !== null && gcMinus !== null) ? (1 - deltaA) * d : 0;
-  return { N, Aplus, Aminus, deltaA, gcPlus, gcMinus, d, mu };
+  return { n, Aplus, Aminus, deltaA, gcPlus, gcMinus, d, mu };
+}
+
+/** Ids of every entry tied for the largest |value|. */
+function tiedForMaxAbs(entries) {
+  let max = -Infinity;
+  for (const [, v] of entries) max = Math.max(max, Math.abs(v));
+  return new Set(entries.filter(([, v]) => Math.abs(Math.abs(v) - max) < 1e-9).map(([k]) => k));
+}
+
+function componentRows(countLabel, posLabel, negLabel, s, muMax, muNorm, muNormLabel) {
+  return [
+    { key: countLabel,          val: s.n },
+    { key: posLabel,            val: s.Aplus.toFixed(3),  cls: 'pos' },
+    { key: negLabel,            val: s.Aminus.toFixed(3), cls: 'neg' },
+    { key: 'ΔA',                val: s.deltaA.toFixed(3) },
+    { key: 'gc⁺',               val: fixed(s.gcPlus),  cls: 'pos' },
+    { key: 'gc⁻',               val: fixed(s.gcMinus), cls: 'neg' },
+    { key: 'd (pole distance)', val: s.d.toFixed(3) },
+    { key: 'μ_max',             val: fixed(muMax, 4) },
+    { key: muNormLabel,         val: fixed(muNorm, 4) },
+  ];
 }
 
 // ── Metric: discrete ──────────────────────────────────────────────────────────
@@ -116,14 +137,17 @@ function metricDiscrete(msgs) {
   const Aplus  = valid.filter(m => getRelAbs(m) === 1).length / n;
   const Aminus = 1 - Aplus;
   const deltaA = Math.abs(Aplus - Aminus);
-  const mu     = (1 - deltaA) * 1;
+  const mu     = 1 - deltaA;
 
   return {
     mu, muMax: 1, muNorm: mu, d: 1, deltaA, Aplus, Aminus,
     highestNodeIds:   new Set(),
     highestXiAuthors: new Set(),
     scoreMap: Object.fromEntries(valid.map(m => [m.message.id, getRelAbs(m)])),
-    breakdown: valid.map(m => ({ id: m.message.id, author: m.message.author, value: getRelAbs(m), label: `#${m.message.id} (${m.message.author})` })),
+    breakdown: valid.map(m => ({
+      id: m.message.id, author: m.message.author, value: getRelAbs(m),
+      label: `#${m.message.id} (${m.message.author})`,
+    })),
     breakdownType: 'argument',
     components: [
       { key: 'n (total args)',    val: n },
@@ -143,35 +167,19 @@ function metricDiscrete(msgs) {
 function metricContinuousArgs(msgs, depths, maxDepth) {
   const valid = [];
   for (const m of msgs) {
-    const rel = getRelAbs(m), impN = getImpactNorm(m);
-    if (rel === null || impN === null) continue;
-    const dn = normDepth(m, depths, maxDepth);
-    valid.push({ m, score: impN * dn * rel });
+    const score = getArgScore(m, depths, maxDepth);
+    if (score !== null) valid.push({ m, score });
   }
   if (!valid.length) return null;
 
-  const n       = valid.length;
-  const pos     = valid.filter(x => x.score > 0);
-  const neg     = valid.filter(x => x.score < 0);
-  const Aplus   = pos.length / n;
-  const Aminus  = neg.length / n;
-  const deltaA  = Math.abs(Aplus - Aminus);
-  const gcPlus  = pos.length ? pos.reduce((s, x) => s + x.score, 0) / pos.length : null;
-  const gcMinus = neg.length ? neg.reduce((s, x) => s + x.score, 0) / neg.length : null;
-  const d       = (gcPlus !== null && gcMinus !== null) ? Math.abs(gcPlus - gcMinus) / 2 : 0;
-  const mu      = (gcPlus !== null && gcMinus !== null) ? (1 - deltaA) * d : 0;
-  const muMax   = muMaxFor(n, maxDepth);
-  const muNorm  = muMax > 0 ? mu / muMax : 0;
-
-  let maxAbs = -Infinity;
-  for (const { score } of valid) maxAbs = Math.max(maxAbs, Math.abs(score));
-  const highestNodeIds = new Set();
-  for (const { m, score } of valid)
-    if (Math.abs(Math.abs(score) - maxAbs) < 1e-9) highestNodeIds.add(m.message.id);
+  const s      = polarizationStats(valid.map(x => x.score));
+  const muMax  = muMaxFor(s.n, maxDepth);
+  const muNorm = muMax > 0 ? s.mu / muMax : 0;
+  const { mu, d, deltaA, Aplus, Aminus, gcPlus, gcMinus } = s;
 
   return {
     mu, muMax, muNorm, d, deltaA, Aplus, Aminus, gcPlus, gcMinus,
-    highestNodeIds,
+    highestNodeIds:   tiedForMaxAbs(valid.map(({ m, score }) => [m.message.id, score])),
     highestXiAuthors: new Set(),
     scoreMap: Object.fromEntries(valid.map(({ m, score }) => [m.message.id, score])),
     breakdown: valid.map(({ m, score }) => ({
@@ -179,69 +187,44 @@ function metricContinuousArgs(msgs, depths, maxDepth) {
       label: `#${m.message.id} (${m.message.author})`, extra: null,
     })),
     breakdownType: 'argument',
-    components: [
-      { key: 'n (total args)',    val: n },
-      { key: 'A⁺ (score>0)',      val: Aplus.toFixed(3),  cls: 'pos' },
-      { key: 'A⁻ (score<0)',      val: Aminus.toFixed(3), cls: 'neg' },
-      { key: 'ΔA',                val: deltaA.toFixed(3) },
-      { key: 'gc⁺',               val: gcPlus  !== null ? gcPlus.toFixed(3)  : '—', cls: 'pos' },
-      { key: 'gc⁻',               val: gcMinus !== null ? gcMinus.toFixed(3) : '—', cls: 'neg' },
-      { key: 'd (pole distance)', val: d.toFixed(3) },
-      { key: 'μ_max',             val: muMax.toFixed(4) },
-      { key: 'μ_norm= μ / μ_max', val: muNorm.toFixed(4) },
-    ],
+    components: componentRows('n (total args)', 'A⁺ (score>0)', 'A⁻ (score<0)',
+                              s, muMax, muNorm, 'μ_norm= μ / μ_max'),
   };
 }
 
 // ── Metric: continuous (individuals) ──────────────────────────────────────────
 function metricContinuousInd(msgs, depths, maxDepth, valuesFn, muMax = null) {
+  const authorOf = m => m.message.author || '(unknown)';
+
   const authorArgCount = {};
-  for (const m of msgs) {
-    const a = m.message.author || '(unknown)';
-    authorArgCount[a] = (authorArgCount[a] || 0) + 1;
-  }
+  for (const m of msgs) authorArgCount[authorOf(m)] = (authorArgCount[authorOf(m)] || 0) + 1;
 
   const byAuthor = {};
   for (const m of msgs) {
     const entry = valuesFn(m, depths, maxDepth);
-    if (!entry) continue;
-    (byAuthor[m.message.author || '(unknown)'] ||= []).push(entry);
+    if (entry) (byAuthor[authorOf(m)] ||= []).push(entry);
   }
 
-  const individuals = [];
-  for (const [author, items] of Object.entries(byAuthor)) {
-    if (!items.length) continue;
+  const individuals = Object.entries(byAuthor).map(([author, items]) => {
     const wSum = items.reduce((s, x) => s + x.w, 0);
     const xi   = wSum > 0 ? items.reduce((s, x) => s + x.val * x.w, 0) / wSum : 0;
-    individuals.push({ author, xi, count: authorArgCount[author] || items.length });
-  }
+    return { author, xi, count: authorArgCount[author] || items.length };
+  });
   if (!individuals.length) return null;
 
-  const base = computeFromXiList(individuals);
-  if (!base) return null;
-  const { N, Aplus, Aminus, deltaA, gcPlus, gcMinus, d, mu } = base;
-  const muNorm = (muMax !== null && muMax > 0) ? mu / muMax : null;
+  const s      = polarizationStats(individuals.map(i => i.xi));
+  const muNorm = (muMax !== null && muMax > 0) ? s.mu / muMax : null;
+  const { mu, d, deltaA, Aplus, Aminus, gcPlus, gcMinus } = s;
 
   const xiMap = Object.fromEntries(individuals.map(i => [i.author, i.xi]));
+  const highestXiAuthors = tiedForMaxAbs(individuals.map(i => [i.author, i.xi]));
 
-  let maxXiAbs = -Infinity;
-  for (const ind of individuals) maxXiAbs = Math.max(maxXiAbs, Math.abs(ind.xi));
-  const highestXiAuthors = new Set();
-  for (const ind of individuals)
-    if (Math.abs(Math.abs(ind.xi) - maxXiAbs) < 1e-9) highestXiAuthors.add(ind.author);
-
-  // every node carries its author's xi
   const scoreMap = {};
   for (const m of msgs) {
-    const a = m.message.author || '(unknown)';
-    if (xiMap[a] !== undefined) scoreMap[m.message.id] = xiMap[a];
+    const xi = xiMap[authorOf(m)];
+    if (xi !== undefined) scoreMap[m.message.id] = xi;
   }
-
-  let maxScoreAbs = -Infinity;
-  for (const s of Object.values(scoreMap)) maxScoreAbs = Math.max(maxScoreAbs, Math.abs(s));
-  const highestNodeIds = new Set();
-  for (const [id, s] of Object.entries(scoreMap))
-    if (Math.abs(Math.abs(s) - maxScoreAbs) < 1e-9) highestNodeIds.add(+id);
+  const highestNodeIds = new Set([...tiedForMaxAbs(Object.entries(scoreMap))].map(Number));
 
   return {
     mu, muMax, muNorm, d, deltaA, Aplus, Aminus, gcPlus, gcMinus,
@@ -252,17 +235,8 @@ function metricContinuousInd(msgs, depths, maxDepth, valuesFn, muMax = null) {
       isHighestXi: highestXiAuthors.has(i.author),
     })),
     breakdownType: 'individual',
-    components: [
-      { key: 'N (individuals)',    val: N },
-      { key: 'A⁺ (xi > 0)',        val: Aplus.toFixed(3),  cls: 'pos' },
-      { key: 'A⁻ (xi < 0)',        val: Aminus.toFixed(3), cls: 'neg' },
-      { key: 'ΔA',                 val: deltaA.toFixed(3) },
-      { key: 'gc⁺',                val: gcPlus  !== null ? gcPlus.toFixed(3)  : '—', cls: 'pos' },
-      { key: 'gc⁻',                val: gcMinus !== null ? gcMinus.toFixed(3) : '—', cls: 'neg' },
-      { key: 'd (pole distance)',  val: d.toFixed(3) },
-      { key: 'μ_max',              val: muMax !== null ? muMax.toFixed(4) : '—' },
-      { key: 'μ_norm = μ / μ_max', val: muNorm !== null ? muNorm.toFixed(4) : '—' },
-    ],
+    components: componentRows('N (individuals)', 'A⁺ (xi > 0)', 'A⁻ (xi < 0)',
+                              s, muMax, muNorm, 'μ_norm = μ / μ_max'),
   };
 }
 
