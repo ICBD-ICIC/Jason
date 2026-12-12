@@ -657,6 +657,8 @@ def parse_variables(value: str, row_idx: int) -> dict:
     return result
 
 
+MULTI_ARG_PREFIX = "args:"
+
 def _build_belief_string(instance: dict) -> str:
     parts = []
     for attr, value in instance.items():
@@ -668,7 +670,10 @@ def _build_belief_string(instance: dict) -> str:
         if not functor:
             continue
 
-        if _is_plain_string(value) or _is_list_literal(value):
+        if value.startswith(MULTI_ARG_PREFIX):
+            args = _parse_fact_args(value[len(MULTI_ARG_PREFIX):])
+            rendered = ", ".join(_render_arg(a) for a in args)
+        elif _is_plain_string(value) or _is_list_literal(value):
             rendered = _render_arg(value)
         else:
             rendered = ", ".join(_render_arg(a) for a in _parse_fact_args(value))

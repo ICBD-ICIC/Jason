@@ -1,9 +1,16 @@
-import pickle
 import csv
+import heapq
+import io
 import os
+import pickle
+import sys
+from collections import Counter
 
-file_path = 'datasets/kialo-selected/8337.pkl'
-agent_name = 'kialo_replicator'  
+file_path  = sys.argv[1] if len(sys.argv) > 1 else 'datasets/kialo-selected/4540.pkl'
+agent_name = sys.argv[2] if len(sys.argv) > 2 else 'kialo_replicator'   # must match the .asl stem
+max_nodes  = int(sys.argv[3]) if len(sys.argv) > 3 else 100            # e.g. 100 for a quick test
+UNKNOWN_AUTHOR = '__unknown__'
+
 
 class CompatUnpickler(pickle.Unpickler):
     def find_class(self, module, name):
@@ -15,107 +22,121 @@ class CompatUnpickler(pickle.Unpickler):
             return Stub
         return super().find_class(module, name)
 
-def compute_abs(node_id):
-    if node_id in relation_abs_map:
-        return relation_abs_map[node_id]
 
-    parent = parent_map.get(node_id)
-
-    # Root node
-    if parent is None:
-        relation_abs_map[node_id] = 1
+def local_relation(node_id):
+    try:
+        rel = int(raw_nodes[node_id].get('relation'))
+        return rel if rel in (-1, 1) else 1
+    except (TypeError, ValueError):
         return 1
 
-    # Local relation
-    rel = raw_nodes[node_id].get('relation')
-    try:
-        rel = int(rel)
-        if rel not in (-1, 1):
-            rel = 1
-    except:
-        rel = 1
 
-    abs_parent = compute_abs(parent)
-    relation_abs_map[node_id] = rel * abs_parent
+def compute_abs(node_id):
+    chain, cur = [], node_id
+    while cur is not None and cur not in relation_abs_map:
+        chain.append(cur)
+        cur = parent_map.get(cur)
+    for n in reversed(chain):
+        p = parent_map.get(n)
+        relation_abs_map[n] = 1 if p is None else local_relation(n) * relation_abs_map[p]
     return relation_abs_map[node_id]
 
-# Load data
+
+def root_of(n):
+    while parent_map.get(n) is not None:
+        n = parent_map[n]
+    return n
+
+
+def fact_args(values):
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator='').writerow(values)
+    return 'args:' + buf.getvalue()
+
+
+def clean(s):
+    return (s or '').replace('\\', '').replace('\n', ' ').replace('\r', ' ') \
+                    .replace("'", "’").replace('"', '”').strip()
+
+
+# ── Load ─────────────────────────────────────────────────────────────────────
 with open(file_path, 'rb') as f:
     data = CompatUnpickler(f).load()
 
-raw_nodes = data.__dict__.get('node', {})
-raw_succ  = data.__dict__.get('succ', {})  # succ[node] = {parent_id: {weight:...}}
+raw_nodes  = data.__dict__.get('node', {})
+raw_succ   = data.__dict__.get('succ', {})
+parent_map = {n: (next(iter(nb)) if nb else None) for n, nb in raw_succ.items()}
 
-# Sort nodes by creation time
-sorted_nodes = sorted(raw_nodes.items(), key=lambda x: x[1].get('created', ''))
-# Drop the first node (title)
-sorted_nodes = sorted_nodes[1:]
+# ── Keep a single tree ───────────────────────────────────────────────────────
+roots = Counter(root_of(n) for n in raw_nodes)
+print("Trees found:")
+for r, size in roots.most_common():
+    print(f"  root {r}: {size} nodes, text={raw_nodes[r].get('text', '')[:50]!r}")
+main_root = roots.most_common(1)[0][0]
 
-# Build node -> index map
+# ── Topological order: parent always before child, creation time as tiebreak ─
+children = {}
+for n in raw_nodes:
+    if root_of(n) == main_root and n != main_root:
+        children.setdefault(parent_map.get(n), []).append(n)
+
+heap = [(raw_nodes[c].get('created', ''), c) for c in children.get(main_root, [])]
+heapq.heapify(heap)
+sorted_nodes = []
+while heap:
+    _, n = heapq.heappop(heap)
+    sorted_nodes.append((n, raw_nodes[n]))
+    for c in children.get(n, []):
+        heapq.heappush(heap, (raw_nodes[c].get('created', ''), c))
+
+total_nodes = len(sorted_nodes)
+if max_nodes:
+    sorted_nodes = sorted_nodes[:max_nodes]     # a prefix of a topological order is a valid subtree
+
 node_to_index = {node_id: i for i, (node_id, _) in enumerate(sorted_nodes, start=1)}
 
-# Compute absolute stance
-parent_map = {}
-for node_id, neighbors in raw_succ.items():
-    if neighbors:
-        parent_map[node_id] = next(iter(neighbors))
-    else:
-        parent_map[node_id] = None  # root
+# sanity check
+bad = [n for n, _ in sorted_nodes
+       if parent_map.get(n) in node_to_index and node_to_index[parent_map[n]] > node_to_index[n]]
+assert not bad, f"{len(bad)} nodes appear before their parent"
 
 relation_abs_map = {}
-
 for node_id in raw_nodes:
     compute_abs(node_id)
 
-# Build author -> kialo_replicator_N map
+# ── Author -> replicator (only authors present in the selected nodes) ────────
 author_map = {}
-author_counter = 1
 for _, attrs in sorted_nodes:
-    author = attrs.get('author', '')
-    if author and author not in author_map:
-        author_map[author] = f'{agent_name}_{author_counter}'
-        author_counter += 1
+    author = attrs.get('author') or UNKNOWN_AUTHOR
+    if author not in author_map:
+        author_map[author] = f'{agent_name}_{len(author_map) + 1}'
 
-# Build CSV rows
-rows = {}
+# ── Orchestrator row ─────────────────────────────────────────────────────────
+row = {}
 for node_id, attrs in sorted_nodes:
-    idx      = node_to_index[node_id]
-    col_name = f'debate:{idx}'
-
-    author   = author_map.get(attrs.get('author', ''), '')
-    text = attrs.get('text', '') \
-                .replace('\\', '') \
-                .replace(',', ' ') \
-                .replace('\n', ' ') \
-                .strip()
-    votes    = attrs.get('votes', '')
-    relation = attrs.get('relation', '')
-    relation_abs = relation_abs_map.get(node_id)
-
-    # succ[node_id] -> parent node
+    idx       = node_to_index[node_id]
+    author    = attrs.get('author') or UNKNOWN_AUTHOR
     neighbors = raw_succ.get(node_id, {})
-    if neighbors:
-        parent_node_id = next(iter(neighbors))
-        parent_index   = node_to_index.get(parent_node_id, '')
-    else:
-        parent_index = ''  # root node
+    parent    = node_to_index.get(next(iter(neighbors)), '') if neighbors else ''
+    row[f'debate:{idx}'] = fact_args([
+        idx, author_map[author], f'"{clean(attrs.get("text"))}"',
+        parent, attrs.get('votes', ''), attrs.get('relation', ''),
+        relation_abs_map.get(node_id, ''),
+    ])
 
-    rows[col_name] = f'{idx},{author},{text},{parent_index},"{votes}",{relation},{relation_abs}'
+suffix = f"_{max_nodes}" if max_nodes else ""
+base = os.path.join(os.path.dirname(file_path),
+                    f"debate_{os.path.splitext(os.path.basename(file_path))[0]}{suffix}")
+columns = [f'debate:{i}' for i in range(1, len(sorted_nodes) + 1)]
 
-# Determine output path
-output_path = os.path.join(
-    os.path.dirname(file_path),
-    f"debate_{os.path.splitext(os.path.basename(file_path))[0]}.csv"
-)
+with open(base + '_orchestrator.csv', 'w', newline='', encoding='utf-8') as f:
+    w = csv.DictWriter(f, fieldnames=columns)
+    w.writeheader()
+    w.writerow(row)
 
-# 7. Write CSV
-with open(output_path, 'w', newline='', encoding='utf-8') as f:
-    writer = csv.DictWriter(f, fieldnames=list(rows.keys()))
-    writer.writeheader()
-    writer.writerow(rows)
+with open(base + '_replicators.csv', 'w', newline='', encoding='utf-8') as f:
+    f.write(f"_count\n{len(author_map)}\n")
 
-print(f"Done. {len(rows)} nodes written to {os.path.basename(output_path)}")
-print(f"Authors mapped: {len(author_map)} unique -> {agent_name}_0 .. {agent_name}_{author_counter-1}")
-print("\nFirst 3 columns preview:")
-for col, val in list(rows.items())[:3]:
-    print(f"  {col}: {val[:100]}")
+print(f"\n{len(sorted_nodes)} of {total_nodes} debate nodes")
+print(f"-> {os.path.basename(base)}_orchestrator.csv  (kialo_orchestrator.asl, 1 instance)")
+print(f"-> create {len(author_map)} replicators: {agent_name}_1 .. {agent_name}_{len(author_map)}")
