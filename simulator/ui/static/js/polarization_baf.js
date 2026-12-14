@@ -657,7 +657,7 @@ function renderChrome() {
   if (!sel) return;
   if (!RUN_NAMES.length) { sel.style.display = 'none'; return; }
   sel.innerHTML = RUN_NAMES.map(n => `<option ${n === RUN_NAME ? 'selected' : ''}>${esc(n)}</option>`).join('');
-  sel.onchange = () => { location.href = `/${FOLDER}/polarization-baf/${encodeURIComponent(sel.value)}`; };
+  sel.onchange = () => { location.href = `/${FOLDER}/polarization_baf/${encodeURIComponent(sel.value)}`; };
 })();
 
 render();

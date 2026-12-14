@@ -706,20 +706,26 @@ def _parse_fact_args(value: str) -> list[str]:
     return next(csv.reader(StringIO(value), skipinitialspace=True))
 
 
+def _jason_string(s: str) -> str:
+    s = s.replace("\\", "\\\\").replace('"', '\\"')
+    s = s.replace("\n", "\\n").replace("\r", "\\r")
+    return f'"{s}"'
+
+
 def _render_list_elem(x) -> str:
     if isinstance(x, (int, float)):
         return str(x)
     if isinstance(x, str) and IDENT_RE.match(x):
         return x
-    return "'" + str(x).replace("\\", "\\\\").replace("'", "\\'") + "'"
+    return _jason_string(str(x))
 
 
 def _render_arg(arg: str) -> str:
     arg = arg.strip()
     if not arg:
-        return "''"
-    if (arg.startswith('"') and arg.endswith('"')) or (arg.startswith("'") and arg.endswith("'")):
-        return "'" + arg[1:-1].replace("'", "") + "'"
+        return '""'
+    if len(arg) >= 2 and ((arg[0] == '"' and arg[-1] == '"') or (arg[0] == "'" and arg[-1] == "'")):
+        return _jason_string(arg[1:-1])
     if _is_number(arg) or IDENT_RE.match(arg):
         return arg
     if arg.startswith("[") and arg.endswith("]"):
@@ -729,8 +735,7 @@ def _render_arg(arg: str) -> str:
                 return "[" + ",".join(_render_list_elem(x) for x in parsed) + "]"
         except Exception:
             pass
-    return "'" + arg.replace("'", "") + "'"
-
+    return _jason_string(arg)
 
 def _is_number(s: str) -> bool:
     try:

@@ -1,4 +1,4 @@
-+your_turn(ID, Text, '', Votes, Relation, RelationAbs) : true <-
++your_turn(ID, Text, "", Votes, Relation, RelationAbs) : true <-
     Topics = [];
     Variables = [public(relation_abs(RelationAbs), relation(Relation), votes(Votes))];
     ia.saveLogs(Variables);
