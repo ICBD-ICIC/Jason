@@ -141,6 +141,8 @@ function metricDiscrete(msgs) {
 
   return {
     mu, muMax: 1, muNorm: mu, d: 1, deltaA, Aplus, Aminus,
+    gcPlus:  Aplus  > 0 ? 1  : null,
+    gcMinus: Aminus > 0 ? -1 : null,          
     highestNodeIds:   new Set(),
     highestXiAuthors: new Set(),
     scoreMap: Object.fromEntries(valid.map(m => [m.message.id, getRelAbs(m)])),

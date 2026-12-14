@@ -1,14 +1,3 @@
-// polarization_baf.js — argument tree + BAF + polarization in one view.
-// Requires: utils.js, timeline.js, baf.js, pol_metrics.js
-// Template globals: MSGS, FOLDER, RUN_NAME, RUN_NAMES
-//
-// Visual channels:
-//   fill / chip dot ... stance from the active polarization metric (green + / red −)
-//   ring / outline .... BAF status (solid IN, dashed+faded OUT, dotted undecided)
-//   white halo / ★ .... highest |score|
-//   gold Δ badge ...... changed since the last deletion
-//   stripe / edge ..... reply type (pro supports parent, con attacks parent)
-
 const gid   = id => document.getElementById(id);
 const relOf = m => +(m.variables?.public?.relation ?? 0);
 const fmt3  = v => (v === null || v === undefined || Number.isNaN(v)) ? '—' : (+v).toFixed(3);
@@ -267,7 +256,7 @@ function collapseAll() {
 }
 
 // ── Nodes view (SVG) ──────────────────────────────────────────────────────────
-const NODE_R = 10, H_GAP = 34, MIN_W_GAP = 22, MAX_ROW_PX = 1400;
+const NODE_R = 10, H_GAP = 16, MIN_W_GAP = 8, MAX_ROW_PX = 1400;
 
 function layoutTree(roots, kids) {
   const subtreeW = {};
@@ -323,6 +312,7 @@ function layoutTree(roots, kids) {
 }
 
 function renderNodesView() {
+  const relColor = r => r === 0 ? '#5b8df6' : r === 1 ? '#2de89a' : '#f5604a';
   const { msgs, tree } = ctx;
   const { roots, kids } = tree;
   const positions = layoutTree(roots, kids);
@@ -331,38 +321,44 @@ function renderNodesView() {
   const svgW = Math.max(600, (xs.length ? Math.max(...xs) : 0) + NODE_R + 24);
   const svgH = Math.max(300, (ys.length ? Math.max(...ys) : 0) + NODE_R + 24);
 
-  let edges = '', nodes = '';
+
+let edges = '', nodes = '';
   for (const m of msgs) {
     const p = positions[m.message.id]; if (!p) continue;
     for (const c of kids[m.message.id] || []) {
       const cp = positions[c.message.id]; if (!cp) continue;
-      const y1 = p.y + NODE_R, y2 = cp.y - NODE_R;
-      const cy1 = y1 + (y2 - y1) * .4, cy2 = y1 + (y2 - y1) * .6;
-      edges += `<path class="xp-edge${relOf(c) === -1 ? ' atk' : ''}" d="M${p.x},${y1} C${p.x},${cy1} ${cp.x},${cy2} ${cp.x},${y2}"/>`;
+      const atk = relOf(c) === -1;
+      edges += `<line class="xp-edge${atk ? ' atk' : ''}"
+                      x1="${p.x}" y1="${p.y + NODE_R}" x2="${cp.x}" y2="${cp.y - NODE_R}"
+                      stroke="${atk ? '#f5604a' : '#7a82a0'}"
+                      stroke-opacity="${atk ? .6 : .5}"
+                      stroke-width="1.5"
+                      style="stroke-dasharray:none"/>`;
     }
   }
 
-  for (const m of msgs) {
-    const id = m.message.id, p = positions[id]; if (!p) continue;
-    const fill = fillFor(m);
-    const bs   = bafOf(id);
-    const dash = bs === 'in' ? '' : bs === 'out' ? '5 3' : '1.5 3';
-    const ring = bs ? `<circle class="xp-ring" cx="${p.x}" cy="${p.y}" r="${NODE_R + 4}" stroke-dasharray="${dash}"/>` : '';
-    const delta = changeNotes(id).length
-      ? `<circle cx="${p.x + NODE_R}" cy="${p.y - NODE_R}" r="6" fill="#f0c040"/>
-         <text x="${p.x + NODE_R}" y="${p.y - NODE_R}" font-size="8" font-weight="700" fill="#1a1500"
-               text-anchor="middle" dominant-baseline="central" pointer-events="none">Δ</text>`
-      : '';
-    nodes += `
-      <g class="pol-node${bs === 'out' ? ' dim' : ''}" data-id="${id}"
-         onmouseenter="showTip(event,${id})" onmouseleave="hideTip()"
-         onclick="openMenu(event,${id})" oncontextmenu="openMenu(event,${id})">
-        ${ring}
-        <circle cx="${p.x}" cy="${p.y}" r="${NODE_R}" fill="${fill}" fill-opacity=".9"
-                stroke="${fill}" stroke-width="2" ${isTop(id) ? 'filter="url(#xp-glow)"' : ''}/>
-        ${delta}
-      </g>`;
-  }
+for (const m of msgs) {
+  const id = m.message.id, p = positions[id]; if (!p) continue;
+  const fill   = relColor(relOf(m));   // RELLENO: tipo de respuesta (root azul / pro verde / con rojo)
+  const stance = fillFor(m);           // BORDE: postura según la métrica (verde +, rojo −, gris 0)
+  const bs   = bafOf(id);
+  const dash = bs === 'in' ? '' : bs === 'out' ? '5 3' : '1.5 3';
+  const ring = bs ? `<circle class="xp-ring" cx="${p.x}" cy="${p.y}" r="${NODE_R + 4}" stroke-dasharray="${dash}"/>` : '';
+  const delta = changeNotes(id).length
+    ? `<circle cx="${p.x + NODE_R}" cy="${p.y - NODE_R}" r="6" fill="#f0c040"/>
+       <text x="${p.x + NODE_R}" y="${p.y - NODE_R}" font-size="8" font-weight="700" fill="#1a1500"
+             text-anchor="middle" dominant-baseline="central" pointer-events="none">Δ</text>`
+    : '';
+  nodes += `
+    <g class="pol-node${bs === 'out' ? ' dim' : ''}" data-id="${id}"
+       onmouseenter="showTip(event,${id})" onmouseleave="hideTip()"
+       onclick="openMenu(event,${id})" oncontextmenu="openMenu(event,${id})">
+      ${ring}
+      <circle cx="${p.x}" cy="${p.y}" r="${NODE_R}" fill="${fill}" fill-opacity=".45"
+              stroke="${stance}" stroke-width="3" ${isTop(id) ? 'filter="url(#xp-glow)"' : ''}/>
+      ${delta}
+    </g>`;
+}
 
   const box = gid('pol-svg-container');
   box.style.width = svgW + 'px';
@@ -738,7 +734,7 @@ function renderLegend() {
   const g = [];
 
   const cont = S.metric !== 'discrete';
-  g.push(group(S.view === 'text' ? 'Chip dot' : 'Fill', [
+  g.push(group(S.view === 'text' ? 'Chip dot' : 'Stroke', [
     item(dot('#2de89a'), 'PRO stance'), item(dot('#f5604a'), 'CON stance'),
     ...(cont ? [`<span class="xp-muted">brighter = larger |value|</span>`] : []),
   ]));
@@ -748,9 +744,10 @@ function renderLegend() {
         item('<span class="lg-bar" style="background:var(--accent)"></span>', 'root'),
         item('<span class="lg-bar" style="background:var(--pro)"></span>', 'supports parent'),
         item('<span class="lg-bar" style="background:var(--con)"></span>', 'attacks parent')])
-    : group('Edge', [
-        item('<span class="lg-edge"></span>', 'supports parent'),
-        item('<span class="lg-edge atk"></span>', 'attacks parent')]));
+    : group('Fill', [
+        item(dot('#5b8df6'), 'root'),
+        item(dot('#2de89a'), 'supports parent'),
+        item(dot('#f5604a'), 'attacks parent')]));
 
   if (bafHL()) g.push(group('BAF ring', [
     item('<span class="lg-ring"></span>', 'IN'),
