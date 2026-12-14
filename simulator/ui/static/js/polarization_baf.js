@@ -29,7 +29,8 @@ const S = {
   changedBaf: new Set(),
   menuId: null,
 };
-const baf = { active: false, labels: {}, nodes: {}, attacks: 0, winner: null, error: null };
+const baf = { active: false, labels: {}, nodes: {}, attacks: 0, winner: null, error: null,
+              split: null, critical: new Map() };
 let ctx = null;            // { msgs, tree, depths, maxDepth, pol }
 
 const timeline = new Timeline(MSGS, render);
@@ -49,6 +50,7 @@ function compute() {
 }
 
 function computeBaf(visible) {
+  baf.split = null; baf.critical = new Map();
   if (!baf.active) return;
 
   const set = gid('baf-scope').value === 'visible'
@@ -62,9 +64,40 @@ function computeBaf(visible) {
     const { nodes, attacks } = buildFramework(set);
     const status = computeGrounded(nodes, attacks);
     Object.assign(baf, { labels: status, nodes, attacks: attacks.length, winner: computeWinner(nodes, status) });
+    baf.split = computeSplit();
+    if (gid('baf-critical')?.checked) baf.critical = computeCritical(set, status);
   } catch (e) {
     baf.error = e.message;
   }
+}
+
+/** μ over the whole debate, over E (accepted) and over Ē = A \ E, with the active metric.
+ *  Raw values: μ_max is derived for complete trees and does not carry over to subsets. */
+function computeSplit() {
+  const inE  = ctx.msgs.filter(m => baf.labels[m.message.id] === 'in');
+  const outE = ctx.msgs.filter(m => baf.labels[m.message.id] !== 'in');
+  const run  = list => list.length ? computePolarization(list, S.metric, ctx.depths, ctx.maxDepth) : null;
+  return { all: ctx.pol, E: run(inE), Ebar: run(outE), nE: inE.length, nEbar: outE.length };
+}
+
+/** Critical arguments: removing a (and its subtree) changes the label of some thesis.
+ *  Returns Map(id -> { root, from, to }). */
+function computeCritical(set, status) {
+  const crit  = new Map();
+  const roots = set.filter(m => relOf(m) === 0).map(m => m.message.id);
+  for (const m of set) {
+    const id = m.message.id;
+    if (relOf(m) === 0) continue;
+    const sub  = collectSubtree(id, set);
+    const rest = set.filter(x => !sub.has(x.message.id));
+    const { nodes, attacks } = buildFramework(rest);
+    const st = computeGrounded(nodes, attacks);
+    for (const r of roots) {
+      if (sub.has(r)) continue;
+      if (st[r] !== status[r]) { crit.set(id, { root: r, from: status[r], to: st[r] }); break; }
+    }
+  }
+  return crit;
 }
 
 function computeChanges() {
@@ -122,6 +155,7 @@ function render() {
   renderMain();
   renderPolPanel();
   renderBafPanel();
+  renderDiscPanel();
   renderLegend();
   renderChrome();
 }
@@ -166,9 +200,11 @@ function renderNode(m, kids) {
   const mv  = nodeMetric(m);
   const chg = changeNotes(id);
 
+  const cr = baf.active ? baf.critical.get(id) : null;
   const chips = [
     `<span class="badge xp-score" title="${mv.label} under the current metric"><i style="background:${fillFor(m)}"></i>${mv.label} ${sgn(mv.val)}</span>`,
     bs ? `<span class="badge xb-badge ${bs}" title="BAF status">BAF·${BAF_LBL[bs]}</span>` : '',
+    cr ? `<span class="badge xp-crit" title="Removing this subtree flips root #${cr.root}: ${BAF_LBL[cr.from]} → ${BAF_LBL[cr.to]}">◆ critical</span>` : '',
     isTop(id) ? `<span class="badge xp-top" title="highest |score|">★</span>` : '',
     chg.length ? `<span class="badge xp-chg" title="${esc(chg.join(' + '))} after deletion">Δ</span>` : '',
   ].join('');
@@ -452,7 +488,7 @@ function setView(v) { S.view = v; render(); }
 // ── Docks ─────────────────────────────────────────────────────────────────────
 function togglePanel(which) {
   const on = gid('dock-' + which).classList.toggle('on');
-  if (which === 'baf' && on) baf.active = true;
+  if ((which === 'baf' || which === 'disc') && on) baf.active = true;
   gid('xp-dock').classList.toggle('open', document.querySelector('.xp-sec.on') !== null);
   render();
 }
@@ -463,6 +499,10 @@ function clearBaf() { baf.active = false; baf.labels = {}; baf.error = null; ren
 function onBafSettings() {
   if (S.prev) S.prev.bafLabels = null;
   render();
+}
+
+function snipOf(n, len = 80) {
+  return n.content ? esc(n.content.slice(0, len)) + (n.content.length > len ? '…' : '') : '(no content)';
 }
 
 function renderBafPanel() {
@@ -486,15 +526,64 @@ function renderBafPanel() {
 
   const argItem = id => {
     const n = nodes[id], lbl = status[id];
-    const snip = n.content ? esc(n.content.slice(0, 80)) + (n.content.length > 80 ? '…' : '') : '(no content)';
     const chg = (S.changedBaf.has(id) && S.prev?.bafLabels) ? ' <span class="xp-chg-inline">Δ</span>' : '';
+    const cr  = baf.critical.has(id) ? ' <span class="crit-mark" title="critical">◆</span>' : '';
     return `<li class="baf-arg-item" onclick="focusNode(${id})" title="Locate #${id}">
       <div class="baf-dot ${lbl}"></div>
-      <div><div class="baf-arg-text">${snip}</div>
-      <div class="baf-arg-id">#${id} · ${n.rel === 0 ? 'root' : n.rel === 1 ? 'pro' : 'con'}${chg}</div></div></li>`;
+      <div><div class="baf-arg-text">${snipOf(n)}</div>
+      <div class="baf-arg-id">#${id} · ${n.rel === 0 ? 'root' : n.rel === 1 ? 'pro' : 'con'}${chg}${cr}</div></div></li>`;
   };
   const section = (label, list) => list.length
     ? `<div class="baf-section-lbl">${label}</div><ul class="baf-arg-list">${list.map(argItem).join('')}</ul>` : '';
+
+  // ── Status of the thesis (λ_root) vs μ
+  const rootIds = ids.filter(id => nodes[id].rel === 0);
+  const thesis = rootIds.length ? `
+    <div class="baf-section-lbl">Status of the thesis (λ_root)</div>
+    <ul class="baf-arg-list">${rootIds.map(id => {
+      const s = status[id];
+      return `<li class="baf-arg-item" onclick="focusNode(${id})">
+        <div class="baf-dot ${s}"></div>
+        <div><div class="baf-arg-text">${snipOf(nodes[id])}</div>
+        <div class="baf-arg-id">#${id} · λ_root = ${BAF_LBL[s]} · ${s === 'in' ? 'accepted' : s === 'out' ? 'rejected' : 'undecided'}</div></div></li>`;
+    }).join('')}</ul>
+    <div class="xp-muted" style="font-size:.68rem;margin:4px 0 0">
+      Compare with μ = ${fmt3(ctx.pol?.mu)}: a thesis can be rejected in a debate mostly in its favour, or accepted in one dominated by defeated opposition.
+    </div>` : '';
+
+  // ── μ over A, E and Ē
+  let split = '';
+  const sp = baf.split;
+  if (sp) {
+    const cols = [['A', sp.all, ctx.msgs.length], ['E', sp.E, sp.nE], ['Ē', sp.Ebar, sp.nEbar]];
+    const keys = [['μ', 'mu'], ['A⁺', 'Aplus'], ['A⁻', 'Aminus'], ['gc⁺', 'gcPlus'], ['gc⁻', 'gcMinus']];
+    const cell = (p, k) => p ? fmt3(p[k]) : '—';
+    split = `
+      <div class="baf-section-lbl">Polarization of accepted (E) vs rejected (Ē)</div>
+      <table class="split-tbl">
+        <thead><tr><th></th>${cols.map(c => `<th>${c[0]}</th>`).join('')}</tr></thead>
+        <tbody>
+          <tr><td>args</td>${cols.map(c => `<td>${c[2]}</td>`).join('')}</tr>
+          ${keys.map(([l, k]) => `<tr><td>${l}</td>${cols.map(c => `<td>${cell(c[1], k)}</td>`).join('')}</tr>`).join('')}
+        </tbody>
+      </table>
+      <div class="xp-muted" style="font-size:.68rem;margin-top:4px">
+        Metric: ${esc(S.metric)}. Raw values: μ_max does not carry over to subsets, so compare raw μ, μ_E and μ_Ē.
+      </div>`;
+  }
+
+  // ── Critical arguments
+  let critical = '';
+  if (baf.critical.size) {
+    critical = `<div class="baf-section-lbl">Critical arguments (${baf.critical.size})</div><ul class="baf-arg-list">` +
+      [...baf.critical].map(([id, c]) => `
+        <li class="baf-arg-item" onclick="focusNode(${id})" title="Locate #${id}">
+          <div class="baf-dot ${status[id] || 'out'}"></div>
+          <div><div class="baf-arg-text">${snipOf(nodes[id])}</div>
+          <div class="baf-arg-id"><span class="crit-mark">◆</span> #${id} · removing it: root #${c.root} ${BAF_LBL[c.from]} → ${BAF_LBL[c.to]}</div></div></li>`).join('') + `</ul>`;
+  } else if (gid('baf-critical')?.checked) {
+    critical = `<div class="baf-section-lbl">Critical arguments</div><div class="baf-empty" style="margin-top:6px">None: no single removal changes the thesis.</div>`;
+  }
 
   let flips = '';
   if (S.changedBaf.size && S.prev?.bafLabels) {
@@ -519,7 +608,59 @@ function renderBafPanel() {
       <div class="baf-stat"><div class="baf-stat-n">${undA.length}</div><div class="baf-stat-lbl">Undec.</div></div>
       <div class="baf-stat"><div class="baf-stat-n">${baf.attacks}</div><div class="baf-stat-lbl">Attacks</div></div>
     </div>
-    ${flips}${section('Accepted (IN)', inA)}${section('Rejected (OUT)', outA)}${section('Undecided', undA)}`;
+    ${thesis}${split}${critical}${flips}${section('Accepted (IN)', inA)}${section('Rejected (OUT)', outA)}${section('Undecided', undA)}`;
+}
+
+// ── Discrepancies panel ───────────────────────────────────────────────────────
+function discTau() {
+  const v = parseFloat(gid('disc-tau')?.value);
+  return Number.isFinite(v) ? Math.min(0.49, Math.max(0.01, v)) : 0.25;
+}
+
+function renderDiscPanel() {
+  const box = gid('disc-results');
+  if (!box) return;
+  if (!baf.active) { box.innerHTML = '<div class="baf-empty">Run the BAF to compute discrepancies.</div>'; return; }
+  if (baf.error)   { box.innerHTML = `<div class="baf-empty">Computation error: ${esc(baf.error)}</div>`; return; }
+
+  const tau  = discTau();
+  const rows = ctx.msgs
+    .map(m => ({ m, id: m.message.id, st: baf.labels[m.message.id], imp: getImpactNorm(m) }))
+    .filter(r => r.st && r.imp !== null);
+
+  const dIn  = rows.filter(r => r.st === 'in'  && r.imp <  tau);
+  const dOut = rows.filter(r => r.st !== 'in'  && r.imp >= 1 - tau);
+
+  const card = r => {
+    const { m, id, st, imp } = r;
+    const rel = relOf(m);
+    const relAbs = getRelAbs(m);
+    const score  = getArgScore(m, ctx.depths, ctx.maxDepth);
+    const votes  = Array.isArray(m.variables?.public?.votes) ? m.variables.public.votes.join('/') : '—';
+    return `<div class="disc-card ${st === 'in' ? 'in' : 'out'}" onclick="focusNode(${id})" title="Locate #${id}">
+      <div class="disc-meta">
+        <span><b>#${id}</b> ${esc(m.message.author || '?')}</span>
+        <span>${rel === 0 ? 'root' : rel === 1 ? '▲ pro' : '▼ con'}</span>
+        <span>BAF <b>${BAF_LBL[st]}</b></span>
+        <span>impact <b>${fmt3(imp)}</b></span>
+        <span>votes <b>${esc(votes)}</b></span>
+        <span>depth <b>${ctx.depths[id] || 0}</b></span>
+        <span>rel_abs <b>${relAbs === null ? '—' : relAbs > 0 ? '+1' : '−1'}</b></span>
+        <span>score <b>${fmt3(score)}</b></span>
+      </div>
+      <div class="disc-text">${esc(m.message.content || '(no content)')}</div>
+    </div>`;
+  };
+
+  const sect = (title, sub, list) => `
+    <div class="baf-section-lbl">${title} (${list.length})</div>
+    <div class="xp-muted" style="font-size:.68rem;margin-bottom:6px">${sub}</div>
+    ${list.length ? list.map(card).join('') : '<div class="baf-empty" style="margin:6px 0 10px">None.</div>'}`;
+
+  box.innerHTML =
+    sect('D<sup>in</sup> — accepted, low impact', `a ∈ E with impact &lt; ${tau}`, dIn.sort((a, b) => a.imp - b.imp)) +
+    sect('D<sup>out</sup> — rejected, high impact', `a ∉ E with impact ≥ ${(1 - tau).toFixed(2)}`, dOut.sort((a, b) => b.imp - a.imp)) +
+    `<div class="xp-muted" style="font-size:.68rem">Impact = vote-weighted mean normalised to [0,1]. Arguments without votes are skipped.</div>`;
 }
 
 // ── Polarization panel ────────────────────────────────────────────────────────
@@ -615,7 +756,8 @@ function renderLegend() {
     item('<span class="lg-ring"></span>', 'IN'),
     item('<span class="lg-ring out"></span>', 'OUT'),
     item('<span class="lg-ring und"></span>', 'undecided')]));
-
+  if (baf.active && baf.critical.size) g.push(group('Sensitivity', [
+    item('<span class="lg-crit">◆</span>', 'critical: removing it flips the thesis')]));
   if (cont) g.push(group('Polarization', [item('<span class="lg-star">★</span>', 'highest |score|')]));
   if (S.prev) g.push(group('Deletion', [item('<span class="lg-delta">Δ</span>', 'score or BAF status changed')]));
 
@@ -638,10 +780,11 @@ function renderChrome() {
   document.querySelectorAll('.xp-seg button').forEach(b => b.classList.toggle('active', b.dataset.view === S.view));
   gid('xp-tree-ctrls').style.display = S.view === 'text' ? '' : 'none';
 
-  const bb = gid('btn-baf'), pb = gid('btn-pol');
+  const bb = gid('btn-baf'), pb = gid('btn-pol'), db = gid('btn-disc');
   bb.classList.toggle('active', gid('dock-baf').classList.contains('on'));
   bb.classList.toggle('live', baf.active);
   pb.classList.toggle('active', gid('dock-pol').classList.contains('on'));
+  db.classList.toggle('active', gid('dock-disc').classList.contains('on'));
 
   const u = gid('xp-undo');
   u.style.display = S.undo.length ? '' : 'none';

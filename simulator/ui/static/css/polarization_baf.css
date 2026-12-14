@@ -319,3 +319,22 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
   .xp-dock { transition: none; }
   .pol-node.xp-flash, .node-card.xp-flash { animation: none; }
 }
+
+/* ── Thesis / split / critical / discrepancies ───────────────────────────────── */
+.xp-pbtn.disc.active { border-color: #f0a500; color: #f0a500; background: rgba(240,165,0,.08); }
+.xp-crit    { color: #1a1000; background: #ff9f43; font-weight: 700; }
+.lg-crit    { color: #ff9f43; font-size: .8rem; }
+.crit-mark  { color: #ff9f43; font-weight: 700; }
+
+.split-tbl { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: .72rem; margin-top: 4px; }
+.split-tbl th { color: var(--muted); font-weight: 600; text-align: right; padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.split-tbl td { text-align: right; padding: 4px 6px; border-bottom: 1px solid var(--border2); color: var(--text); }
+.split-tbl td:first-child, .split-tbl th:first-child { text-align: left; color: var(--muted); }
+
+.disc-card { border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; margin-bottom: 8px; cursor: pointer; background: var(--card); transition: border-color var(--t); }
+.disc-card:hover { border-color: #f0a500; }
+.disc-card.in  { border-left: 3px solid var(--baf); }
+.disc-card.out { border-left: 3px dashed var(--baf); }
+.disc-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-family: var(--mono); font-size: .65rem; color: var(--muted); margin-bottom: 5px; }
+.disc-meta b { color: var(--text); }
+.disc-text { font-size: .76rem; line-height: 1.45; color: var(--text); max-height: 9em; overflow-y: auto; }
