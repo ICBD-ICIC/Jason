@@ -8,7 +8,7 @@ from collections import Counter
 
 file_path  = sys.argv[1] if len(sys.argv) > 1 else 'datasets/kialo-selected/8337.pkl'
 agent_name = sys.argv[2] if len(sys.argv) > 2 else 'kialo_replicator'   # must match the .asl stem
-max_nodes  = int(sys.argv[3]) if len(sys.argv) > 3 else 100            # e.g. 100 for a quick test
+max_nodes  = int(sys.argv[3]) if len(sys.argv) > 3 else None            # e.g. 100 for a quick test
 UNKNOWN_AUTHOR = '__unknown__'
 
 
