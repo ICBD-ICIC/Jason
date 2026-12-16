@@ -54,7 +54,7 @@ const getImpact = m => {
   const votes = m.variables?.public?.votes;
   if (!Array.isArray(votes)) return null;
   const total = votes.reduce((s, v) => s + v, 0);
-  return total === 0 ? 0 : votes.reduce((s, v, k) => s + k * v, 0) / total;
+  return total === 0 ? null : votes.reduce((s, v, k) => s + k * v, 0) / total;
 };
 const getImpactNorm = m => { const i = getImpact(m); return i === null ? null : i / 4; };
 
@@ -247,10 +247,7 @@ function computePolarization(msgs, metric, depths, maxDepth) {
   if (metric === 'discrete')        return metricDiscrete(msgs);
   if (metric === 'continuous_args') return metricContinuousArgs(msgs, depths, maxDepth);
   if (metric.startsWith('continuous_ind')) {
-    const muMax = metric === 'continuous_ind_relabs' ? 1
-                : metric === 'continuous_ind_score'  ? muMaxFor(msgs.length, maxDepth)
-                : null;
-    return metricContinuousInd(msgs, depths, maxDepth, indValuesFn(metric), muMax);
+    return metricContinuousInd(msgs, depths, maxDepth, indValuesFn(metric), null);
   }
   return null;
 }

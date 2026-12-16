@@ -66,7 +66,7 @@ function computeSplit() {
   const inE  = ctx.msgs.filter(m => baf.labels[m.message.id] === 'in');
   const outE = ctx.msgs.filter(m => baf.labels[m.message.id] !== 'in');
   const run  = list => list.length ? computePolarization(list, S.metric, ctx.depths, ctx.maxDepth) : null;
-  return { all: ctx.pol, E: run(inE), Ebar: run(outE), nE: inE.length, nEbar: outE.length };
+  return { all: ctx.pol, E: run(inE), Ebar: run(outE) };
 }
 
 /** Critical arguments: removing a (and its subtree) changes the label of some thesis.
@@ -551,7 +551,8 @@ function renderBafPanel() {
   let split = '';
   const sp = baf.split;
   if (sp) {
-    const cols = [['A', sp.all, ctx.msgs.length], ['E', sp.E, sp.nE], ['Ē', sp.Ebar, sp.nEbar]];
+    const nOf  = p => p ? p.components[0].val : 0;   // n (args) o N (individuals) según la métrica
+    const cols = [['A', sp.all, nOf(sp.all)], ['E', sp.E, nOf(sp.E)], ['Ē', sp.Ebar, nOf(sp.Ebar)]];
     const keys = [['μ', 'mu'], ['A⁺', 'Aplus'], ['A⁻', 'Aminus'], ['gc⁺', 'gcPlus'], ['gc⁻', 'gcMinus']];
     const cell = (p, k) => p ? fmt3(p[k]) : '—';
     split = `
@@ -559,7 +560,7 @@ function renderBafPanel() {
       <table class="split-tbl">
         <thead><tr><th></th>${cols.map(c => `<th>${c[0]}</th>`).join('')}</tr></thead>
         <tbody>
-          <tr><td>args</td>${cols.map(c => `<td>${c[2]}</td>`).join('')}</tr>
+          <tr><td>${S.metric.startsWith('continuous_ind') ? 'N' : 'n'}</td>${cols.map(c => `<td>${c[2]}</td>`).join('')}</tr>
           ${keys.map(([l, k]) => `<tr><td>${l}</td>${cols.map(c => `<td>${cell(c[1], k)}</td>`).join('')}</tr>`).join('')}
         </tbody>
       </table>
