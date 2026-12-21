@@ -79,8 +79,6 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
 .lg-item  { display: inline-flex; align-items: center; gap: 5px; }
 .lg-dot   { width: 9px; height: 9px; border-radius: 50%; }
 .lg-bar   { width: 3px; height: 12px; border-radius: 2px; }
-.lg-edge  { width: 18px; border-top: 2px solid #5a6585; }
-.lg-edge.atk { border-top-style: dashed; }
 .lg-ring  { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--baf); }
 .lg-ring.out { border-style: dashed; opacity: .6; }
 .lg-ring.und { border-style: dotted; }
@@ -274,7 +272,12 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
 .pol-no-data { font-size: .72rem; color: var(--muted); font-style: italic; text-align: center; padding: 10px; }
 
 /* ── Nodes view ──────────────────────────────────────────────────────────────── */
-.xp-edge { stroke: #3a4560; stroke-width: 1.5; fill: none; opacity: .85; }
+.xp-edge     { stroke: #7a82a0; stroke-width: 1.5; fill: none; opacity: .65; }
+
+/* "Not counted" marker */
+.lg-nc { width: 12px; height: 12px; border-radius: 50%; border: 2px dashed #7a82a0; }
+.xp-nc { color: var(--muted); background: none; border: 1px dashed var(--muted); }
+
 .pol-node { cursor: pointer; }
 .pol-node.dim { opacity: .4; }
 .xp-ring { fill: none; stroke: var(--baf); stroke-width: 2; stroke-linecap: round; }

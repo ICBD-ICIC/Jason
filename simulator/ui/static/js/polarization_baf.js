@@ -131,6 +131,14 @@ function valueColor(v) {
 const fillFor = m => valueColor(nodeMetric(m).val);
 const isTop   = id => S.metric !== 'discrete' && !!ctx.pol?.highestNodeIds?.has(id);
 
+/** Does this node contribute a value to the active metric?
+ *  (Individual metrics: its OWN value, not the author's xᵢ.) */
+function isCounted(m) {
+  if (S.metric === 'discrete' || S.metric === 'continuous_ind_relabs')
+    return getRelAbs(m) !== null;
+  return getArgScore(m, ctx.depths, ctx.maxDepth) !== null;
+}
+
 function changeNotes(id) {
   const notes = [];
   if (S.changedScore.has(id)) notes.push('score changed');
@@ -192,6 +200,7 @@ function renderNode(m, kids) {
   const cr = baf.active ? baf.critical.get(id) : null;
   const chips = [
     `<span class="badge xp-score" title="${mv.label} under the current metric"><i style="background:${fillFor(m)}"></i>${mv.label} ${sgn(mv.val)}</span>`,
+    !isCounted(m) ? `<span class="badge xp-nc" title="No value under this metric (e.g. no votes): not counted in μ">∅ not counted</span>` : '',
     bs ? `<span class="badge xb-badge ${bs}" title="BAF status">BAF·${BAF_LBL[bs]}</span>` : '',
     cr ? `<span class="badge xp-crit" title="Removing this subtree flips root #${cr.root}: ${BAF_LBL[cr.from]} → ${BAF_LBL[cr.to]}">◆ critical</span>` : '',
     isTop(id) ? `<span class="badge xp-top" title="highest |score|">★</span>` : '',
@@ -322,43 +331,45 @@ function renderNodesView() {
   const svgH = Math.max(300, (ys.length ? Math.max(...ys) : 0) + NODE_R + 24);
 
 
-let edges = '', nodes = '';
+  let edges = '', nodes = '';
   for (const m of msgs) {
     const p = positions[m.message.id]; if (!p) continue;
     for (const c of kids[m.message.id] || []) {
       const cp = positions[c.message.id]; if (!cp) continue;
-      const atk = relOf(c) === -1;
-      edges += `<line class="xp-edge${atk ? ' atk' : ''}"
-                      x1="${p.x}" y1="${p.y + NODE_R}" x2="${cp.x}" y2="${cp.y - NODE_R}"
-                      stroke="${atk ? '#f5604a' : '#7a82a0'}"
-                      stroke-opacity="${atk ? .6 : .5}"
-                      stroke-width="1.5"
-                      style="stroke-dasharray:none"/>`;
+      edges += `<line class="xp-edge"
+                      x1="${p.x}" y1="${p.y + NODE_R}" x2="${cp.x}" y2="${cp.y - NODE_R}"/>`;
     }
   }
 
-for (const m of msgs) {
-  const id = m.message.id, p = positions[id]; if (!p) continue;
-  const fill   = relColor(relOf(m));   // RELLENO: tipo de respuesta (root azul / pro verde / con rojo)
-  const stance = fillFor(m);           // BORDE: postura según la métrica (verde +, rojo −, gris 0)
-  const bs   = bafOf(id);
-  const dash = bs === 'in' ? '' : bs === 'out' ? '5 3' : '1.5 3';
-  const ring = bs ? `<circle class="xp-ring" cx="${p.x}" cy="${p.y}" r="${NODE_R + 4}" stroke-dasharray="${dash}"/>` : '';
-  const delta = changeNotes(id).length
-    ? `<circle cx="${p.x + NODE_R}" cy="${p.y - NODE_R}" r="6" fill="#f0c040"/>
-       <text x="${p.x + NODE_R}" y="${p.y - NODE_R}" font-size="8" font-weight="700" fill="#1a1500"
-             text-anchor="middle" dominant-baseline="central" pointer-events="none">Δ</text>`
-    : '';
-  nodes += `
-    <g class="pol-node${bs === 'out' ? ' dim' : ''}" data-id="${id}"
-       onmouseenter="showTip(event,${id})" onmouseleave="hideTip()"
-       onclick="openMenu(event,${id})" oncontextmenu="openMenu(event,${id})">
-      ${ring}
-      <circle cx="${p.x}" cy="${p.y}" r="${NODE_R}" fill="${fill}" fill-opacity=".45"
-              stroke="${stance}" stroke-width="3" ${isTop(id) ? 'filter="url(#xp-glow)"' : ''}/>
-      ${delta}
-    </g>`;
-}
+  for (const m of msgs) {
+    const id = m.message.id, p = positions[id]; if (!p) continue;
+    const fill   = relColor(relOf(m));   // fill: local relation
+    const stance = fillFor(m);           // stroke: stance under the active metric
+    const excl   = !isCounted(m);        // no own value -> dashed stroke
+    const bs   = bafOf(id);
+    const dash = bs === 'in' ? '' : bs === 'out' ? '5 3' : '1.5 3';
+    const ring = bs ? `<circle class="xp-ring" cx="${p.x}" cy="${p.y}" r="${NODE_R + 4}" stroke-dasharray="${dash}"/>` : '';
+    const delta = changeNotes(id).length
+      ? `<circle cx="${p.x + NODE_R}" cy="${p.y - NODE_R}" r="6" fill="#f0c040"/>
+          <text x="${p.x + NODE_R}" y="${p.y - NODE_R}" font-size="8" font-weight="700" fill="#1a1500"
+                text-anchor="middle" dominant-baseline="central" pointer-events="none">Δ</text>`
+      : '';
+    const crit = (baf.active && baf.critical.has(id))
+      ? `<polygon points="${p.x - NODE_R},${p.y - NODE_R - 6} ${p.x - NODE_R + 6},${p.y - NODE_R} ${p.x - NODE_R},${p.y - NODE_R + 6} ${p.x - NODE_R - 6},${p.y - NODE_R}"
+                  fill="#f0a500" stroke="#1a1500" stroke-width="1" pointer-events="none"/>`
+      : '';
+    nodes += `
+      <g class="pol-node${bs === 'out' ? ' dim' : ''}" data-id="${id}"
+          onmouseenter="showTip(event,${id})" onmouseleave="hideTip()"
+          onclick="openMenu(event,${id})" oncontextmenu="openMenu(event,${id})">
+        ${ring}
+        <circle cx="${p.x}" cy="${p.y}" r="${NODE_R}" fill="${fill}" fill-opacity=".45"
+                stroke="${stance}" stroke-width="3" ${excl ? 'stroke-dasharray="3 2"' : ''}
+                ${isTop(id) ? 'filter="url(#xp-glow)"' : ''}/>
+        ${delta}
+        ${crit}
+      </g>`;
+  }
 
   const box = gid('pol-svg-container');
   box.style.width = svgW + 'px';
@@ -393,6 +404,7 @@ function showTip(e, id) {
            <div class="pol-tooltip-text">${esc(content.slice(0, 160))}${content.length > 160 ? '…' : ''}</div>`;
   h += row('reply type', rel === 0 ? 'root' : rel === 1 ? 'pro (supports parent)' : 'con (attacks parent)');
   h += row('relation_abs', relAbs === null ? '—' : relAbs > 0 ? '+1' : '−1');
+  if (!isCounted(m)) h += `<div style="color:#f0a500">not counted in μ (no value for this metric)</div>`;
   if (S.metric !== 'discrete' && S.metric !== 'continuous_ind_relabs') {
     h += row('depth', depths[id] || 0, `norm ${fmt3(normDepth(m, depths, maxDepth))}`);
     h += row('impact', fmt3(getImpact(m)), `norm ${fmt3(getImpactNorm(m))}`);
@@ -754,6 +766,9 @@ function renderLegend() {
     item('<span class="lg-ring"></span>', 'IN'),
     item('<span class="lg-ring out"></span>', 'OUT'),
     item('<span class="lg-ring und"></span>', 'undecided')]));
+  if (ctx.msgs.some(m => !isCounted(m))) g.push(group('Not counted', [
+    item('<span class="lg-nc"></span>', S.view === 'nodes' ? 'dashed stroke: no value for this metric (e.g. no votes)'
+                                                           : '∅ chip: no value for this metric (e.g. no votes)')]));
   if (baf.active && baf.critical.size) g.push(group('Sensitivity', [
     item('<span class="lg-crit">◆</span>', 'critical: removing it flips the thesis')]));
   if (cont) g.push(group('Polarization', [item('<span class="lg-star">★</span>', 'highest |score|')]));
